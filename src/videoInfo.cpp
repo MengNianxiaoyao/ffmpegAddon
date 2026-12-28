@@ -59,6 +59,7 @@ auto FirstFrame(AVFormatContext *input, const AVStream *stream, const AVCodec *c
     auto decoder = OpenDecoder(stream, codec);
     auto packet = OwnFFmpeg<av_packet_free>(av_packet_alloc());
     auto frame = OwnFFmpeg<av_frame_free>(av_frame_alloc());
+    bool first = true;
     for (;;)
     {
         const int read = av_read_frame(input, packet.get());
@@ -76,6 +77,24 @@ auto FirstFrame(AVFormatContext *input, const AVStream *stream, const AVCodec *c
                 continue;
             }
             CheckFFmpeg(avcodec_send_packet(decoder.get(), packet.get()), "Failed to send video packet");
+            // An indexed MP4 starting with a keyframe at PTS 0 needs no later
+            // pictures to resolve display order. Drain just this access unit.
+            if (first && packet->pts == 0 && stream->start_time == 0 && stream->nb_frames > 1 &&
+                (packet->flags & (AV_PKT_FLAG_KEY | AV_PKT_FLAG_DISCARD | AV_PKT_FLAG_CORRUPT)) == AV_PKT_FLAG_KEY &&
+                (codec->id == AV_CODEC_ID_H264 || codec->id == AV_CODEC_ID_HEVC) &&
+                input->iformat == av_find_input_format("mov"))
+            {
+                CheckFFmpeg(avcodec_send_packet(decoder.get(), nullptr), "Failed to drain video keyframe");
+                const int result = avcodec_receive_frame(decoder.get(), frame.get());
+                if (result >= 0)
+                    return frame;
+                if (result != AVERROR_EOF)
+                    CheckFFmpeg(result, "Failed to extract video keyframe");
+                // A packet can contain only one field. Replay it and continue.
+                decoder = OpenDecoder(stream, codec);
+                CheckFFmpeg(avcodec_send_packet(decoder.get(), packet.get()), "Failed to replay video packet");
+            }
+            first = false;
             av_packet_unref(packet.get());
         }
         const int result = avcodec_receive_frame(decoder.get(), frame.get());
@@ -195,11 +214,7 @@ private:
         result.Set("duration", duration_);
         result.Set("format", format_);
         result.Set("videoCodec", videoCodec_);
-        auto *data = image_.data();
-        const auto size = image_.size();
-        // Keep the vector alive with the Buffer. Sandboxed runtimes get a copy.
-        result.Set("image", Napi::Buffer<uint8_t>::NewOrCopy(Env(), data, size,
-            [image = std::move(image_)](Napi::Env, uint8_t *) {}));
+        result.Set("image", TakeBuffer(image_));
         return result;
     }
 

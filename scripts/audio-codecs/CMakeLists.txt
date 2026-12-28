@@ -19,13 +19,13 @@ FetchContent_MakeAvailable(opencore speex_source)
 
 set(amr_base "${opencore_SOURCE_DIR}/opencore/codecs_v2/audio/gsm_amr")
 set(amr_nb "${amr_base}/amr_nb")
-file(GLOB amr_decoder "${amr_nb}/dec/src/*.cpp")
 file(GLOB amr_encoder "${amr_nb}/enc/src/*.cpp")
 file(GLOB amr_common "${amr_nb}/common/src/*.cpp")
-list(FILTER amr_decoder EXCLUDE REGEX "/(decoder_gsm_amr|pvgsmamrdecoder)\\.cpp$")
 list(FILTER amr_encoder EXCLUDE REGEX "/gsmamr_encoder_wrapper\\.cpp$")
 list(FILTER amr_common EXCLUDE REGEX "/(bits2prm|copy|div_32|l_abs|r_fft|vad1|vad2)\\.cpp$")
-add_library(opencore-amrnb STATIC "${opencore_SOURCE_DIR}/amrnb/wrapper.cpp" ${amr_decoder} ${amr_encoder} ${amr_common})
+# Decoding uses FFmpeg's native amrnb decoder.
+add_library(opencore-amrnb STATIC "${opencore_SOURCE_DIR}/amrnb/wrapper.cpp" ${amr_encoder} ${amr_common})
+target_compile_definitions(opencore-amrnb PRIVATE DISABLE_AMRNB_DECODER)
 target_include_directories(opencore-amrnb PRIVATE
     "${opencore_SOURCE_DIR}/oscl" "${amr_nb}/dec/src" "${amr_nb}/enc/src"
     "${amr_nb}/common/include" "${amr_nb}/dec/include" "${amr_base}/common/dec/include"
@@ -42,6 +42,13 @@ set(speex_files
 )
 list(TRANSFORM speex_files PREPEND "${speex_source_SOURCE_DIR}/libspeex/")
 add_library(speex STATIC ${speex_files})
+foreach(codec opencore-amrnb speex)
+    if(MSVC)
+        target_compile_options(${codec} PRIVATE /Gy /Gw)
+    else()
+        target_compile_options(${codec} PRIVATE -ffunction-sections -fdata-sections)
+    endif()
+endforeach()
 target_compile_definitions(speex PRIVATE FLOATING_POINT USE_ALLOCA EXPORT=)
 if(MSVC)
     target_compile_definitions(speex PRIVATE alloca=_alloca)

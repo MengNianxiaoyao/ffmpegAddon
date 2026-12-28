@@ -28,6 +28,96 @@ const std::map<std::string, AudioFormat> audioFormats = {
     {"ntsilk", {"ntsilk_s16le", AV_CODEC_ID_NTSILK_S16LE, AV_SAMPLE_FMT_S16, 0}},
 };
 
+const AudioFormat &FindFormat(const std::string &format)
+{
+    const auto selected = audioFormats.find(format);
+    if (selected == audioFormats.end())
+        throw std::runtime_error("Unsupported output format");
+    return selected->second;
+}
+
+// Seekable custom I/O lets muxers patch sizes and indexes after encoding.
+class MemoryIO
+{
+public:
+    explicit MemoryIO(std::vector<uint8_t> &bytes, size_t writeLimit = 0)
+        : bytes_(bytes), limit_(writeLimit)
+    {
+        constexpr int size = 32768;
+        auto *buffer = static_cast<uint8_t *>(av_malloc(size));
+        if (!buffer)
+            throw std::bad_alloc();
+        io_ = avio_alloc_context(buffer, size, writeLimit != 0, this, writeLimit ? nullptr : Read,
+                                 writeLimit ? Write : nullptr, Seek);
+        if (!io_)
+        {
+            av_free(buffer);
+            throw std::bad_alloc();
+        }
+    }
+
+    ~MemoryIO()
+    {
+        av_freep(&io_->buffer); // FFmpeg can replace the original probe buffer.
+        avio_context_free(&io_);
+    }
+
+    MemoryIO(const MemoryIO &) = delete;
+    MemoryIO &operator=(const MemoryIO &) = delete;
+    AVIOContext *get() const { return io_; }
+
+private:
+    static int64_t Seek(void *opaque, int64_t offset, int whence)
+    {
+        auto &io = *static_cast<MemoryIO *>(opaque);
+        if (whence == AVSEEK_SIZE)
+            return io.bytes_.size();
+        // avio_seek resolves relative offsets before calling us.
+        if (whence != SEEK_SET || offset < 0 || static_cast<size_t>(offset) > io.bytes_.size())
+            return AVERROR(EINVAL);
+        io.pos_ = offset;
+        return offset;
+    }
+
+    static int Read(void *opaque, uint8_t *dst, int size)
+    {
+        auto &io = *static_cast<MemoryIO *>(opaque);
+        const size_t count = std::min<size_t>(size, io.bytes_.size() - io.pos_);
+        if (!count)
+            return AVERROR_EOF;
+        std::memcpy(dst, io.bytes_.data() + io.pos_, count);
+        io.pos_ += count;
+        return static_cast<int>(count);
+    }
+
+    static int Write(void *opaque, const uint8_t *src, int size)
+    {
+        auto &io = *static_cast<MemoryIO *>(opaque);
+        const size_t end = io.pos_ + size;
+        if (end > io.limit_)
+            return AVERROR(EFBIG);
+        auto &bytes = io.bytes_;
+        try
+        {
+            if (end > bytes.capacity())
+                bytes.reserve(std::min(io.limit_, std::max(end, bytes.capacity() * 2)));
+            if (end > bytes.size())
+                bytes.resize(end);
+        }
+        catch (const std::bad_alloc &)
+        {
+            return AVERROR(ENOMEM);
+        }
+        std::memcpy(bytes.data() + io.pos_, src, size);
+        io.pos_ = end;
+        return size;
+    }
+
+    AVIOContext *io_;
+    std::vector<uint8_t> &bytes_;
+    size_t limit_, pos_ = 0;
+};
+
 int SelectSampleRate(const AVCodec *codec, int requestedRate, int inputRate)
 {
     if (requestedRate < 0 || inputRate <= 0)
@@ -55,6 +145,17 @@ int SelectSampleRate(const AVCodec *codec, int requestedRate, int inputRate)
     if (requestedRate > 0)
         throw std::runtime_error("Requested sample rate is not supported by the encoder");
     return closest;
+}
+
+template <typename Consume>
+void DecodeFrames(AVCodecContext *decoder, AVFrame *frame, const AVPacket *packet, Consume consume)
+{
+    CheckFFmpeg(avcodec_send_packet(decoder, packet), "Failed to send audio packet");
+    int result;
+    while ((result = avcodec_receive_frame(decoder, frame)) >= 0)
+        consume(frame);
+    if (result != AVERROR(EAGAIN) && result != AVERROR_EOF)
+        CheckFFmpeg(result, "Failed to decode audio");
 }
 
 class AudioStream
@@ -114,17 +215,12 @@ public:
 
     void Decode(const AVPacket *packet)
     {
-        CheckFFmpeg(avcodec_send_packet(decoder_.get(), packet), "Failed to send audio packet");
-        int result;
-        while ((result = avcodec_receive_frame(decoder_.get(), decodedFrame_.get())) >= 0)
-        {
+        DecodeFrames(decoder_.get(), decodedFrame_.get(), packet, [this](AVFrame *frame) {
             if (resampler_)
-                Resample(decodedFrame_.get());
+                Resample(frame);
             else
-                Submit(decodedFrame_.get());
-        }
-        if (result != AVERROR(EAGAIN) && result != AVERROR_EOF)
-            CheckFFmpeg(result, "Failed to decode audio");
+                Submit(frame);
+        });
     }
 
     void Finish()
@@ -234,14 +330,14 @@ private:
 
 void CloseOutput(AVFormatContext *output)
 {
-    if (output->pb)
+    if (output->pb && !(output->flags & AVFMT_FLAG_CUSTOM_IO))
         avio_closep(&output->pb);
     avformat_free_context(output);
 }
 
-int Convert(const std::string &inputPath, const std::string &outputPath, const AudioFormat &format, int requestedRate)
+int Convert(AVFormatContext *input, const std::string &outputPath, const AudioFormat &format, int requestedRate,
+            AVIOContext *io = nullptr)
 {
-    auto input = OpenMedia(inputPath, AVMEDIA_TYPE_AUDIO);
     AVFormatContext *raw = nullptr;
     CheckFFmpeg(avformat_alloc_output_context2(&raw, nullptr, format.muxer, outputPath.c_str()), "Failed to allocate output context");
     std::unique_ptr<AVFormatContext, decltype(&CloseOutput)> output(raw, CloseOutput);
@@ -269,17 +365,22 @@ int Convert(const std::string &inputPath, const std::string &outputPath, const A
     else
     {
         const AVCodec *decoder = nullptr;
-        const int index = av_find_best_stream(input.get(), AVMEDIA_TYPE_AUDIO, -1, -1, &decoder, 0);
+        const int index = av_find_best_stream(input, AVMEDIA_TYPE_AUDIO, -1, -1, &decoder, 0);
         CheckFFmpeg(index, "No decodable audio stream");
         streams.try_emplace(index, output.get(), input->streams[index], decoder, encoder, format, requestedRate);
     }
 
     auto packet = OwnFFmpeg<av_packet_free>(av_packet_alloc());
-    if (!(output->oformat->flags & AVFMT_NOFILE))
+    if (io)
+    {
+        output->flags |= AVFMT_FLAG_CUSTOM_IO;
+        output->pb = io;
+    }
+    else if (!(output->oformat->flags & AVFMT_NOFILE))
         CheckFFmpeg(avio_open(&output->pb, outputPath.c_str(), AVIO_FLAG_WRITE), "Failed to open output file");
     CheckFFmpeg(avformat_write_header(output.get(), nullptr), "Failed to write audio header");
     int read;
-    while ((read = av_read_frame(input.get(), packet.get())) >= 0)
+    while ((read = av_read_frame(input, packet.get())) >= 0)
     {
         auto stream = streams.find(packet->stream_index);
         if (stream != streams.end())
@@ -291,7 +392,12 @@ int Convert(const std::string &inputPath, const std::string &outputPath, const A
     for (auto &stream : streams)
         stream.second.Finish();
     CheckFFmpeg(av_write_trailer(output.get()), "Failed to finish audio container");
-    if (output->pb)
+    if (io)
+    {
+        avio_flush(io);
+        CheckFFmpeg(io->error, "Failed to write audio buffer");
+    }
+    else if (output->pb)
         CheckFFmpeg(avio_closep(&output->pb), "Failed to close output file");
     return streams.begin()->second.SampleRate();
 }
@@ -300,13 +406,77 @@ int Convert(const std::string &inputPath, const std::string &outputPath, const A
 int TranscodeAudio(const std::string &inputPath, const std::string &outputPath,
                    const std::string &format, int requestedSampleRate)
 {
-    const auto selectedFormat = audioFormats.find(format);
-    if (selectedFormat == audioFormats.end())
-        throw std::runtime_error("Unsupported output format");
-    return Convert(inputPath, outputPath, selectedFormat->second, requestedSampleRate);
+    const auto &selected = FindFormat(format);
+    auto input = OpenMedia(inputPath, AVMEDIA_TYPE_AUDIO);
+    return Convert(input.get(), outputPath, selected, requestedSampleRate);
 }
 
 void ConvertAudioFile(const std::string &inputPath, const std::string &outputPath, const std::string &muxer)
 {
-    Convert(inputPath, outputPath, {muxer.c_str()}, 0);
+    auto input = OpenMedia(inputPath, AVMEDIA_TYPE_AUDIO);
+    Convert(input.get(), outputPath, {muxer.c_str()}, 0);
+}
+
+std::vector<uint8_t> TranscodeBuffer(std::vector<uint8_t> &bytes, const std::string &format, size_t maxBytes)
+{
+    const auto &selected = FindFormat(format);
+    MemoryIO source(bytes);
+    auto input = OpenMedia("", AVMEDIA_TYPE_AUDIO, source.get());
+    std::vector<uint8_t> result;
+    MemoryIO output(result, maxBytes);
+    try
+    {
+        Convert(input.get(), "output." + format, selected, 0, output.get());
+    }
+    catch (const std::runtime_error &)
+    {
+        if (output.get()->error == AVERROR(EFBIG))
+            throw std::runtime_error("converted audio too large: limit " + std::to_string(maxBytes));
+        throw;
+    }
+    return result;
+}
+
+std::vector<uint8_t> SilkWaveform(std::vector<uint8_t> &bytes)
+{
+    MemoryIO source(bytes);
+    auto input = OpenMedia("", AVMEDIA_TYPE_AUDIO, source.get());
+    if (input->nb_streams != 1 || input->streams[0]->codecpar->codec_id != AV_CODEC_ID_NTSILK_S16LE)
+        throw std::runtime_error("Expected SILK audio");
+    auto decoder = OpenDecoder(input->streams[0], avcodec_find_decoder(AV_CODEC_ID_NTSILK_S16LE));
+    auto packet = OwnFFmpeg<av_packet_free>(av_packet_alloc());
+    auto frame = OwnFFmpeg<av_frame_free>(av_frame_alloc());
+
+    // Each 20 ms SILK frame has 480 mono samples at 24 kHz. Every final
+    // window boundary is therefore a multiple of 16, even for multi-frame packets.
+    constexpr int bins = 30, group = 480 / bins;
+    std::vector<uint8_t> peaks;
+    auto collect = [&](AVFrame *decoded) {
+        const auto *samples = reinterpret_cast<const int16_t *>(decoded->data[0]);
+        for (int i = 0; i < decoded->nb_samples; i += group)
+        {
+            int peak = 0;
+            for (int j = 0; j < group; ++j)
+                peak = std::max(peak, std::abs(static_cast<int>(samples[i + j])));
+            peaks.push_back(static_cast<uint8_t>((peak * 255 + 16383) / 32767));
+        }
+    };
+    int read;
+    while ((read = av_read_frame(input.get(), packet.get())) >= 0)
+    {
+        DecodeFrames(decoder.get(), frame.get(), packet.get(), collect);
+        av_packet_unref(packet.get());
+    }
+    if (read != AVERROR_EOF)
+        CheckFFmpeg(read, "Failed to read SILK packet");
+    DecodeFrames(decoder.get(), frame.get(), nullptr, collect);
+
+    std::vector<uint8_t> result(bins, 0);
+    const auto width = peaks.size() / bins;
+    if (width)
+        for (size_t i = 0; i < bins; ++i)
+            result[i] = *std::max_element(peaks.begin() + i * width, peaks.begin() + (i + 1) * width);
+    if (std::all_of(result.begin(), result.end(), [](uint8_t peak) { return peak == 0; }))
+        std::fill(result.begin(), result.end(), 25);
+    return result;
 }

@@ -35,9 +35,16 @@ auto OwnFFmpeg(T *value)
     return FFmpegPtr<T, Release>(value);
 }
 
-inline auto OpenMedia(const std::string &path, AVMediaType decodeType = AVMEDIA_TYPE_UNKNOWN)
+inline auto OpenMedia(const std::string &path, AVMediaType decodeType = AVMEDIA_TYPE_UNKNOWN, AVIOContext *io = nullptr)
 {
     AVFormatContext *raw = nullptr;
+    if (io)
+    {
+        raw = avformat_alloc_context();
+        if (!raw)
+            throw std::bad_alloc();
+        raw->pb = io; // avformat_open_input marks a supplied context as custom I/O.
+    }
     AVDictionary *options = nullptr;
     if (decodeType == AVMEDIA_TYPE_UNKNOWN)
         CheckFFmpeg(av_dict_set(&options, "ntsilk_duration_only", "1", 0), "Failed to set SILK duration option");

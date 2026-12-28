@@ -1,6 +1,7 @@
 #include "decodeAudio.h"
 #include "audioPipeline.h"
 #include "mediaWorker.h"
+#include <cmath>
 
 namespace
 {
@@ -54,6 +55,59 @@ Value QueueAudio(const CallbackInfo &info, AudioCall call, const std::string &fo
     return MediaWorker::Start<AudioWorker>(info.Env(), call, info[0].As<String>().Utf8Value(),
                                            info[1].As<String>().Utf8Value(), format, rate);
 }
+
+class BufferWorker final : public MediaWorker
+{
+public:
+    BufferWorker(Napi::Env env, Uint8Array input, std::string format = {}, size_t maxBytes = 0)
+        : MediaWorker(env), format_(std::move(format)), maxBytes_(maxBytes)
+    {
+        // Snapshot the view before queuing: JS can mutate or transfer it immediately.
+        bytes_.assign(input.Data(), input.Data() + input.ByteLength());
+    }
+
+private:
+    void Execute() override
+    {
+        bytes_ = maxBytes_ ? TranscodeBuffer(bytes_, format_, maxBytes_) : SilkWaveform(bytes_);
+    }
+
+    Value Result() override { return TakeBuffer(bytes_); }
+
+    std::vector<uint8_t> bytes_;
+    std::string format_;
+    size_t maxBytes_;
+};
+
+Uint8Array AudioBytes(const CallbackInfo &info)
+{
+    if (!info[0].IsTypedArray() || info[0].As<TypedArray>().TypedArrayType() != napi_uint8_array ||
+        !info[0].As<TypedArray>().ByteLength())
+        throw TypeError::New(info.Env(), "Expected a non-empty Buffer or Uint8Array");
+    return info[0].As<Uint8Array>();
+}
+}
+
+Value DecodeAudioBuffer(const CallbackInfo &info)
+{
+    auto bytes = AudioBytes(info);
+    if (!info[1].IsString())
+        throw TypeError::New(info.Env(), "Expected targetFormat (string)");
+    double limit = 256 * 1024 * 1024;
+    if (!info[2].IsUndefined())
+    {
+        if (!info[2].IsNumber())
+            throw TypeError::New(info.Env(), "Expected maxOutputBytes (number)");
+        limit = info[2].As<Number>().DoubleValue();
+        if (limit < 1 || limit > 9007199254740991.0 || limit != std::floor(limit))
+            throw RangeError::New(info.Env(), "maxOutputBytes must be a positive safe integer");
+    }
+    return MediaWorker::Start<BufferWorker>(info.Env(), bytes, info[1].As<String>().Utf8Value(), static_cast<size_t>(limit));
+}
+
+Value GetSilkWaveform(const CallbackInfo &info)
+{
+    return MediaWorker::Start<BufferWorker>(info.Env(), AudioBytes(info));
 }
 
 Value DecodeAudioToFmt(const CallbackInfo &info)

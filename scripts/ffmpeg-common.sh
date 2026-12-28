@@ -6,7 +6,7 @@ FFMPEG_FLAGS=(
   --disable-doc --disable-iconv --disable-libilbc --disable-bzlib --disable-lzma
   --disable-debug --enable-small --enable-stripping
   --disable-avdevice --disable-network --disable-avfilter --enable-protocol=file
-  --enable-avformat --enable-avcodec --enable-avutil --enable-swscale --enable-swresample
+  --enable-avformat --enable-avcodec --enable-avutil --enable-swscale --disable-swscale-alpha --enable-swresample
 
   --enable-demuxer=mov --enable-demuxer=matroska --enable-demuxer=avi --enable-demuxer=flv
   --enable-demuxer=aac --enable-demuxer=mp3 --enable-demuxer=ogg --enable-demuxer=wav

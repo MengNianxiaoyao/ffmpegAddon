@@ -13,6 +13,11 @@ async function check() {
     const encoded: void = await native.convertToNTSilkTct('input.wav', 'voice');
     const pcm: number = (await native.decodeAudioToPCM('voice', 'out.pcm', 24000)).sampleRate;
     const wav: 'wav' = (await native.decodeAudioToFmt('voice', 'out.wav', 'wav', 24000)).format;
+    const voice: Buffer = await native.decodeAudioBuffer(new Uint8Array(44), 'ntsilk');
+    const audio: Buffer = await native.decodeAudioBuffer(voice, 'wav', 1024);
+    const peaks: Buffer = await native.getSilkWaveform(voice);
+    // @ts-expect-error A file path is not an audio byte buffer.
+    await native.getSilkWaveform('voice');
     const success: boolean = (await native.convertFile('input.wav', 'out.wav', 'wav')).success;
     // @ts-expect-error The native thumbnail encoder supports JPEG and PNG only.
     await native.getVideoInfo('input.mp4', 'bmp24');

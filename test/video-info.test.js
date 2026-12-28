@@ -61,6 +61,14 @@ if (process.argv[2] === '--probe') {
         process.exitCode = 1;
     });
 } else {
+    test('returns the first displayed keyframe before reordered H.264 pictures', async () => {
+        const video = path.join(__dirname, 'fixtures', 'reordered.mp4');
+        const info = await require(addonPath).getVideoInfo(video);
+        assert.deepEqual([info.width, info.height, info.duration], [128, 96, 1]);
+        const { data } = jpeg.decode(info.image, { useTArray: true });
+        assert.ok(data[0] > 200 && data[1] < 50 && data[2] < 50, 'only the first frame is red');
+    });
+
     test('flushes a delayed H.264 frame and scales only the cover', async () => {
         const addon = require(addonPath);
         const video = path.join(__dirname, 'fixtures', 'delayed-audio.mp4');

@@ -1,0 +1,8 @@
+diff --git a/configure b/configure
+--- a/configure
++++ b/configure
+@@ -6987,3 +6987,3 @@
+                                die "ERROR: libnpp not found"; }
+-enabled libopencore_amrnb && require libopencore_amrnb opencore-amrnb/interf_dec.h Decoder_Interface_init -lopencore-amrnb
++enabled libopencore_amrnb && require libopencore_amrnb opencore-amrnb/interf_enc.h Encoder_Interface_init -lopencore-amrnb
+ enabled libopencore_amrwb && require libopencore_amrwb opencore-amrwb/dec_if.h D_IF_init -lopencore-amrwb
