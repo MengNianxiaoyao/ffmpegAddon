@@ -45,7 +45,9 @@ pnpm run build
 
 `pnpm bench` 对 SILK 编码、时长读取、解码和视频封面提取分别预热 5 次、采样 50 次，输出 p50 / p95 耗时（毫秒）、进程峰值 RSS（KiB）、模块大小及 SHA-256。测试和基准均可通过 `FFMPEG_ADDON_PATH` 指定已有 `.node` 文件的绝对路径。
 
-CI 将产物命名为 `ffmpegAddon.<platform>.<arch>.node`，随附 `index.d.ts` 和 `SHA256SUMS`。Windows 和 Linux 还会检出工作流固定的 [SnowLuma](https://github.com/MengNianxiaoyao/SnowLuma) 副本，将对应模块替换到 `packages/runtime/native/ffmpeg/`，在副本根目录执行 `pnpm --filter @snowluma/protocol... install --frozen-lockfile` 和 `pnpm test:native`。该版本的 SnowLuma 原生测试不覆盖 macOS。
+五个平台的 CI 都对 `ffmpegAddon.<platform>.<arch>.node` 运行全量测试，包括使用 `process.dlopen` 加载模块的 [SnowLuma 接口兼容测试](test/snowluma.test.js)。通过后随附 `index.d.ts` 和 `SHA256SUMS` 上传。
+
+真实的 SnowLuma 集成测试在本地运行，公开 CI 无需访问私有仓库。在 Windows 或 Linux 上准备 SnowLuma 的独立副本（验证基线 `88377ed6d006ce2b835a23c27e79cfd5b10e6efd`），将对应平台的模块替换到 `packages/runtime/native/ffmpeg/`，在副本根目录执行 `pnpm --filter @snowluma/protocol... install --frozen-lockfile` 和 `pnpm test:native`。该版本的原生测试不覆盖 macOS。
 
 ## Thanks
 

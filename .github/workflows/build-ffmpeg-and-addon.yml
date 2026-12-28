@@ -103,32 +103,18 @@ jobs:
           codesign --force --sign - build/Release/ffmpegAddon.node
           codesign --verify --strict build/Release/ffmpegAddon.node
           otool -L build/Release/ffmpegAddon.node
-      - name: Test the newly built addon
-        run: pnpm test
 
-      # SnowLuma currently runs its native suite on Windows and Linux only.
-      - name: Check out the pinned SnowLuma consumer
-        if: runner.os != 'macOS'
-        uses: actions/checkout@v6
-        with:
-          repository: MengNianxiaoyao/SnowLuma
-          ref: 88377ed6d006ce2b835a23c27e79cfd5b10e6efd
-          path: build/snowluma
-          persist-credentials: false
-      - name: Test the candidate through SnowLuma's real loader
-        if: runner.os != 'macOS'
-        run: |
-          cp build/Release/ffmpegAddon.node build/snowluma/packages/runtime/native/ffmpeg/ffmpegAddon.${{ matrix.target }}.node
-          pnpm --dir build/snowluma --filter @snowluma/protocol... install --frozen-lockfile
-          pnpm --dir build/snowluma test:native
-
-      - name: Stage verified binary and declarations
+      - name: Stage binary and declarations
         run: |
           mkdir -p build/artifact
           cp build/Release/ffmpegAddon.node build/artifact/ffmpegAddon.${{ matrix.target }}.node
           cp index.d.ts build/artifact/
           cd build/artifact
           node -e "const fs = require('node:fs'); for (const f of process.argv.slice(1)) console.log(require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex') + '  ' + f)" *.node index.d.ts > SHA256SUMS
+      - name: Test packaged addon and SnowLuma API compatibility
+        env:
+          FFMPEG_ADDON_PATH: build/artifact/ffmpegAddon.${{ matrix.target }}.node
+        run: pnpm test
       - uses: actions/upload-artifact@v6
         with:
           name: ffmpeg-addon-${{ matrix.artifact }}

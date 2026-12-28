@@ -5,7 +5,10 @@ const path = require('node:path');
 const { test } = require('node:test');
 const wave = require('./wave');
 
-const addon = process.env.FFMPEG_ADDON_PATH ? require(path.resolve(process.env.FFMPEG_ADDON_PATH)) : require('..');
+const addonPath = process.env.FFMPEG_ADDON_PATH ? path.resolve(process.env.FFMPEG_ADDON_PATH) : require.resolve('..');
+const nativeModule = { exports: {} };
+process.dlopen(nativeModule, addonPath);
+const addon = nativeModule.exports;
 
 test('SnowLuma: getVideoInfo(path) returns a JPEG and the original video dimensions', async () => {
     const video = path.join(__dirname, 'fixtures/red-blue-360x480.mp4');
@@ -14,6 +17,26 @@ test('SnowLuma: getVideoInfo(path) returns a JPEG and the original video dimensi
     assert.equal(info.image.readUInt16BE(0), 0xffd8);
     assert.deepEqual([info.width, info.height, info.duration], [360, 480, 1]);
     assert.throws(() => addon.getVideoInfo(video, 'bmp24'), /jpg or png/);
+});
+
+test('SnowLuma: SILK duration counts complete packets and rejects truncated records', async (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ffmpeg-duration-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const input = path.join(dir, 'input.wav');
+    const voice = path.join(dir, 'voice.ntsilk');
+    for (const seconds of [0.02, 1, 2.5]) {
+        writeFileSync(input, wave(24000, seconds * 24000));
+        await addon.convertToNTSilkTct(input, voice);
+        const encoded = readFileSync(voice);
+        // Standard SILK omits the leading QQ container byte.
+        for (const [name, data] of [['voice.silk', encoded.subarray(1)], ['voice.ntsilk', encoded], ['voice', encoded]]) {
+            const record = path.join(dir, name);
+            writeFileSync(record, data);
+            assert.equal(await addon.getDuration(record), seconds, name);
+            writeFileSync(record, data.subarray(0, -1));
+            await assert.rejects(addon.getDuration(record), /Invalid data/, name);
+        }
+    }
 });
 
 test('SnowLuma: extensionless NT SILK decodes to all eight get_record formats', async (t) => {
