@@ -4,30 +4,9 @@ const { mkdtempSync, readFileSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const wave = require('./wave');
 
 const addonPath = path.resolve(process.env.FFMPEG_ADDON_PATH || path.join(__dirname, '../build/Release/ffmpegAddon.node'));
-
-function wave(sampleRate, sampleCount, channels = 1) {
-    const result = Buffer.alloc(44 + sampleCount * channels * 2);
-    result.write('RIFF', 0);
-    result.writeUInt32LE(result.length - 8, 4);
-    result.write('WAVEfmt ', 8);
-    result.writeUInt32LE(16, 16);
-    result.writeUInt16LE(1, 20);
-    result.writeUInt16LE(channels, 22);
-    result.writeUInt32LE(sampleRate, 24);
-    result.writeUInt32LE(sampleRate * channels * 2, 28);
-    result.writeUInt16LE(channels * 2, 32);
-    result.writeUInt16LE(16, 34);
-    result.write('data', 36);
-    result.writeUInt32LE(result.length - 44, 40);
-    for (let sample = 0; sample < sampleCount; sample += 1) {
-        for (let channel = 0; channel < channels; channel += 1) {
-            result.writeInt16LE(Math.round(Math.sin(sample * Math.PI * 880 / sampleRate) * 10000), 44 + (sample * channels + channel) * 2);
-        }
-    }
-    return result;
-}
 
 async function probe(mode) {
     const addon = require(addonPath);
@@ -61,6 +40,24 @@ async function probe(mode) {
                 await assert.rejects(addon.getDuration(output), /Invalid data/);
                 await assert.rejects(addon.decodeAudioToPCM(output, decoded), /Invalid data/);
             }
+        } else if (mode === 'convert-video') {
+            const video = path.join(__dirname, 'fixtures', 'delayed-audio.mp4');
+            const output = path.join(directory, 'audio.wav');
+            assert.deepEqual(await addon.convertFile(video, output, 'wav'), { success: true });
+            const wav = readFileSync(output);
+            assert.equal(wav.readUInt16LE(22), 2);
+            assert.equal(wav.readUInt32LE(24), 24000);
+            const duration = await addon.getDuration(output);
+            assert.ok(duration >= 1 && duration < 1.1, String(duration));
+        } else if (mode === 'convert-stereo') {
+            const stereo = wave(44100, 44100, 2);
+            writeFileSync(input, stereo);
+            const encoded = path.join(directory, 'out.flac');
+            const decoded = path.join(directory, 'out.raw');
+            await addon.convertFile(input, encoded, 'flac');
+            assert.equal(await addon.getDuration(encoded), 1);
+            await addon.convertFile(encoded, decoded, 's16le');
+            assert.deepEqual(readFileSync(decoded), stereo.subarray(44));
         } else if (mode === 'errors') {
             const output = path.join(directory, 'output.wav');
             writeFileSync(output, 'keep');
@@ -106,7 +103,7 @@ if (process.argv[2] === '--probe') {
         process.exitCode = 1;
     });
 } else {
-    for (const mode of ['pcm', 'silk', 'mp3', 'amr', 'wma', 'm4a', 'spx', 'ogg', 'wav', 'flac', 'errors', 'concurrent']) {
+    for (const mode of ['pcm', 'silk', 'mp3', 'amr', 'wma', 'm4a', 'spx', 'ogg', 'wav', 'flac', 'convert-video', 'convert-stereo', 'errors', 'concurrent']) {
         test(`native audio: ${mode}`, () => {
             const result = spawnSync(process.execPath, [__filename, '--probe', mode], {
                 encoding: 'utf8',

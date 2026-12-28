@@ -1,16 +1,51 @@
 # FFmpeg Node Addon
 
-NapCat 使用的 FFmpeg 原生模块，支持：
+NapCat 使用的 Node-API 原生模块，支持音频转码、SILK 编解码、时长读取和视频封面提取。六个接口都返回 Promise，完整类型见 [index.d.ts](index.d.ts)。
 
-- 音频解码、重采样及格式转换。
-- SILK 编解码和音频时长读取。
-- 视频信息及 JPEG / PNG 缩略图。
+## 接口
 
-## 构建与测试
+- `getDuration(path)` 返回秒数，保留小数。SILK 时长按音频包计算。
+- `getVideoInfo(path, format?)` 返回 `{ width, height, duration, format, videoCodec, image }`。宽高是原视频尺寸，`duration` 单位为秒。`image` 是首帧封面的 Buffer，最长边为 1920 像素，支持 `jpg`（默认）和 `png`。
+- `convertToNTSilkTct(input, output)` 写入 QQ 使用的 NT SILK，成功时返回 `undefined`。
+- `decodeAudioToPCM(input, output, sampleRate?)` 写入无文件头的单声道 16 位小端 PCM，返回 `{ result: true, sampleRate }`。
+- `decodeAudioToFmt(input, output, format, sampleRate?)` 选择最佳音轨，输出单声道，返回 `{ result: true, channels: 1, sampleRate, format }`。支持 `mp3`、`amr`、`wma`、`m4a`、`spx`、`ogg`（Opus）、`wav`、`flac`、`pcm` 和 `ntsilk`。
+- `convertFile(input, output, muxer)` 使用 FFmpeg 封装器名称（如 `wav`、`flac`、`s16le`）和默认音频编码器，按输入音轨和声道转换，返回 `{ success: true }`。目标格式须支持对应的音轨数和声道布局。
 
-构建工作流支持 Windows x64、Linux x64 / arm64、macOS x64 / arm64。FFmpeg 版本由工作流的 `FFMPEG_COMMIT` 固定，并应用 `patches/` 中的补丁。
+采样率单位为 Hz。省略时自动选择编码器支持的最接近输入的采样率；显式指定不支持的采样率会导致转码失败。请使用不同的输入、输出路径。
 
-构建后运行 `npm test`。测试已有模块时通过 `FFMPEG_ADDON_PATH` 指定路径；视频素材的生成方法见 [fixtures](test/fixtures/README.md)。
+## 从源码构建
+
+使用 [.node-version](.node-version) 指定的 Node.js 和 [package.json](package.json) 中的 pnpm 版本。需要 Git、Bash、curl、tar、CMake 3.15+ 和 C++17 编译器。各平台依赖安装命令见 [构建工作流](.github/workflows/build-ffmpeg-and-addon.yml)。
+
+- Linux x64 / arm64：安装 GCC、Make、pkg-config 和汇编工具。
+- macOS x64 / arm64：安装 Xcode 命令行工具和 Homebrew 构建依赖。CI 设置 `MACOSX_DEPLOYMENT_TARGET=11.0`。
+- Windows x64：使用 Visual Studio 2022 的 x64 开发环境和 Git Bash。构建 LAME 和 FFmpeg 时切换到继承该环境的 MSYS2 MINGW64，确保 `cl.exe`、`nmake`、`make`、`gawk`、`nasm` 和 `pkg-config` 可用。
+
+在干净的仓库根目录执行。首次构建时，[源码准备脚本](scripts/prepare-sources.sh) 获取固定提交的 FFmpeg 和 SILK，应用 `patches/` 和 `silk-patches/`，并校验 LAME 3.100 源码包。已有源码目录时脚本会停止，避免覆盖本地修改。[音频依赖配置](scripts/audio-codecs/CMakeLists.txt) 单独固定并校验 OpenCORE AMR 和 Speex。
+
+```bash
+pnpm install --frozen-lockfile
+bash scripts/prepare-sources.sh
+cmake -S scripts/audio-codecs -B build/audio-codecs -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$PWD/ffmpeg_out"
+cmake --build build/audio-codecs --config Release --parallel 2
+cmake --install build/audio-codecs --config Release
+
+# Windows 仅这一步使用 MSYS2，在同一仓库根目录执行。
+bash scripts/build-media.sh
+
+# Windows 切回 Git Bash。
+pnpm run build
+```
+
+静态库和头文件安装在 `ffmpeg_out/`。只修改插件源码时，保留该目录及 `silk-v3-decoder/`，重新运行 `pnpm run build` 即可。此命令会清理 `build/`，产物为 `build/Release/ffmpegAddon.node`，可在仓库根目录通过 `require('.')` 加载。
+
+## 验证和集成
+
+`pnpm typecheck` 检查接口声明，`pnpm test` 运行全量测试。可用 `pnpm test:audio` 或 `pnpm test:video` 单独运行音视频回归，视频素材生成方法见 [fixtures](test/fixtures/README.md)。
+
+`pnpm bench` 对 SILK 编码、时长读取、解码和视频封面提取分别预热 5 次、采样 50 次，输出 p50 / p95 耗时（毫秒）、进程峰值 RSS（KiB）、模块大小及 SHA-256。测试和基准均可通过 `FFMPEG_ADDON_PATH` 指定已有 `.node` 文件的绝对路径。
+
+CI 将产物命名为 `ffmpegAddon.<platform>.<arch>.node`，随附 `index.d.ts` 和 `SHA256SUMS`。Windows 和 Linux 还会检出工作流固定的 [SnowLuma](https://github.com/MengNianxiaoyao/SnowLuma) 副本，将对应模块替换到 `packages/runtime/native/ffmpeg/`，在副本根目录执行 `pnpm --filter @snowluma/protocol... install --frozen-lockfile` 和 `pnpm test:native`。该版本的 SnowLuma 原生测试不覆盖 macOS。
 
 ## Thanks
 

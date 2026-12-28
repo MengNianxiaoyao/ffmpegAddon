@@ -4,3 +4,4 @@
 
 int TranscodeAudio(const std::string &inputPath, const std::string &outputPath,
                    const std::string &format, int requestedSampleRate);
+void ConvertAudioFile(const std::string &inputPath, const std::string &outputPath, const std::string &muxer);

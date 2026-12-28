@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 project(NapCatAudioCodecs LANGUAGES C CXX)
+# Match the static MSVC runtime used by cmake-js and LAME.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)

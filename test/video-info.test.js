@@ -58,10 +58,20 @@ if (process.argv[2] === '--probe') {
         process.exitCode = 1;
     });
 } else {
+    test('flushes a delayed H.264 frame and scales only the cover', async () => {
+        const addon = require(addonPath);
+        const video = path.join(__dirname, 'fixtures', 'delayed-audio.mp4');
+        const info = await addon.getVideoInfo(video);
+        assert.deepEqual([info.width, info.height, info.duration], [2048, 512, 1]);
+        const image = jpeg.decode(info.image, { useTArray: true });
+        assert.deepEqual([image.width, image.height], [1920, 480]);
+        assert.ok(image.data[0] > 200 && image.data.at(-2) > 200);
+    });
+
     for (const fixture of ['black-360x480.mp4', 'red-blue-360x480.mp4']) {
         for (const concurrency of [1, 4]) {
           for (const format of ['jpg', 'png']) {
-            test(`extracts ${fixture} thumbnails with concurrency ${concurrency}`, () => {
+            test(`extracts ${format} thumbnails from ${fixture} with concurrency ${concurrency}`, () => {
                 const result = spawnSync(process.execPath, [__filename, '--probe', String(concurrency), fixture, format], {
                     encoding: 'utf8',
                     timeout: 60000,
