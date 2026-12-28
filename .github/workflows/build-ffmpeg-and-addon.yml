@@ -29,10 +29,10 @@ jobs:
             runner: windows-2022
             artifact: windows
           - target: darwin.arm64
-            runner: macos-15
+            runner: macos-26
             artifact: macos-arm64
           - target: darwin.x64
-            runner: macos-15
+            runner: macos-26
             node_arch: x64
             artifact: macos-x64
     runs-on: ${{ matrix.runner }}
