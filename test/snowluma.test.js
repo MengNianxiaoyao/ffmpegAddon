@@ -39,6 +39,32 @@ test('SnowLuma: SILK duration counts complete packets and rejects truncated reco
     }
 });
 
+test('SnowLuma: SILK headers and multi-frame packets work without a file extension', async (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ffmpeg-packets-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const voice = path.join(dir, 'voice');
+    const pcm = path.join(dir, 'decoded.pcm');
+    // SILK SDK Encoder.c, 24 kHz silence, -packetlength 40 and 100 (lengths included).
+    const packets = Buffer.from('1400e9b7038144fe03742cfd03029a91dc48e8fb28f7' +
+        '3200e9b7038144fe03742cfd03029a91dc48e8fb28fd220dbcc15caccfff262b33c600a9149995d2b060c9e1c9606e54ac6dd37f', 'hex');
+    for (const prefix of ['', '\x02', '\x03']) {
+        const header = Buffer.from(`${prefix}#!SILK_V3`);
+        writeFileSync(voice, header);
+        assert.equal(await addon.getDuration(voice), 0);
+        await addon.decodeAudioToPCM(voice, pcm);
+        assert.equal(readFileSync(pcm).length, 0);
+
+        writeFileSync(voice, Buffer.concat([header, packets, Buffer.from([0xff, 0xff])]));
+        assert.equal(await addon.getDuration(voice), 0.14);
+        await addon.decodeAudioToPCM(voice, pcm);
+        assert.equal(readFileSync(pcm).length, 7 * 480 * 2);
+
+        writeFileSync(voice, Buffer.concat([header, packets, Buffer.from([1])]));
+        await assert.rejects(addon.getDuration(voice), /Invalid data/);
+        await assert.rejects(addon.decodeAudioToPCM(voice, pcm), /Invalid data/);
+    }
+});
+
 test('SnowLuma: extensionless NT SILK decodes to all eight get_record formats', async (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'ffmpeg-silk-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));

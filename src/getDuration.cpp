@@ -12,6 +12,23 @@ private:
     void Execute() override
     {
         auto input = OpenMedia(path_);
+        if (input->nb_streams == 1 && input->streams[0]->codecpar->codec_id == AV_CODEC_ID_NTSILK_S16LE)
+        {
+            // A SILK packet can hold one to five 20 ms frames. Only duration
+            // queries need to inspect every packet before returning.
+            auto packet = OwnFFmpeg<av_packet_free>(av_packet_alloc());
+            int64_t samples = 0;
+            int read;
+            while ((read = av_read_frame(input.get(), packet.get())) >= 0)
+            {
+                samples += packet->duration;
+                av_packet_unref(packet.get());
+            }
+            if (read != AVERROR_EOF)
+                CheckFFmpeg(read, "Failed to read SILK packet");
+            duration_ = static_cast<double>(samples) / input->streams[0]->codecpar->sample_rate;
+            return;
+        }
         if (input->duration != AV_NOPTS_VALUE)
         {
             duration_ = static_cast<double>(input->duration) / AV_TIME_BASE;

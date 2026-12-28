@@ -1,6 +1,8 @@
 #pragma once
 
 #include "ffmpegCommon.h"
+#include <algorithm>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 
@@ -33,11 +35,46 @@ auto OwnFFmpeg(T *value)
     return FFmpegPtr<T, Release>(value);
 }
 
-inline auto OpenMedia(const std::string &path)
+inline auto OpenMedia(const std::string &path, AVMediaType decodeType = AVMEDIA_TYPE_UNKNOWN)
 {
     AVFormatContext *raw = nullptr;
     CheckFFmpeg(avformat_open_input(&raw, path.c_str(), nullptr, nullptr), "Failed to open input");
     auto input = OwnFFmpeg<avformat_close_input>(raw);
+    // These headers already describe the input. Probing again
+    // decodes and buffers packets that the caller is about to read.
+    if (input->nb_streams == 1)
+    {
+        const AVStream *stream = input->streams[0];
+        const AVCodecParameters *par = stream->codecpar;
+        if (par->codec_id == AV_CODEC_ID_NTSILK_S16LE)
+            return input;
+        if (stream->duration > 0 && par->sample_rate > 0 && par->ch_layout.nb_channels > 0 &&
+            (par->codec_id == AV_CODEC_ID_PCM_S16LE || par->codec_id == AV_CODEC_ID_PCM_F32LE) &&
+            !std::strcmp(input->iformat->name, "wav"))
+            return input;
+    }
+    // For aligned, indexed MP4 tracks the longest track gives the duration.
+    // Leave edit offsets and audio decoder configuration to FFmpeg's probe.
+    if (decodeType != AVMEDIA_TYPE_AUDIO && (input->nb_streams == 1 || input->nb_streams == 2) &&
+        input->iformat == av_find_input_format("mov"))
+    {
+        const AVStream *video = input->streams[0];
+        const AVStream *audio = input->nb_streams == 2 ? input->streams[1] : nullptr;
+        if (audio && video->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
+            std::swap(video, audio);
+        auto indexed = [](const AVStream *s) {
+            return s->start_time == 0 && s->duration > 0 && s->nb_frames > 0 && s->codecpar->extradata_size > 0;
+        };
+        const auto codec = video->codecpar->codec_id;
+        if (indexed(video) && (codec == AV_CODEC_ID_H264 || codec == AV_CODEC_ID_HEVC) &&
+            (!audio || (indexed(audio) && audio->codecpar->codec_id == AV_CODEC_ID_AAC)))
+        {
+            auto duration = [](const AVStream *s) { return av_rescale_q(s->duration, s->time_base, {1, AV_TIME_BASE}); };
+            if (input->duration == AV_NOPTS_VALUE)
+                input->duration = audio ? std::max(duration(video), duration(audio)) : duration(video);
+            return input;
+        }
+    }
     CheckFFmpeg(avformat_find_stream_info(input.get(), nullptr), "Failed to find stream info");
     return input;
 }

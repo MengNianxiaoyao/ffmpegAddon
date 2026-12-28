@@ -10,7 +10,9 @@ case "$(uname -s)" in
     (
       cd lame-3.100
       cp configMS.h config.h
-      nmake -f Makefile.MSVC COMP=MSVC ASM=NO MSVCVER=Win64 MACHINE=/machine:X64 libmp3lame-static.lib
+      # FFmpeg already decodes MP3. Omit HAVE_MPGLIB and its HIP objects.
+      nmake -f Makefile.MSVC COMP=MSVC ASM=NO MSVCVER=Win64 MACHINE=/machine:X64 \
+        'CPP_OPTS=/DHAVE_CONFIG_H -I. /DTAKEHIRO_IEEE754_HACK' HIP_OBJ= libmp3lame-static.lib
       mkdir -p "$prefix/lib" "$prefix/include/lame"
       cp output/libmp3lame-static.lib "$prefix/lib/mp3lame.lib"
       cp include/lame.h "$prefix/include/lame/"
@@ -27,9 +29,8 @@ case "$(uname -s)" in
     esac
     (
       cd lame-3.100
-      options=(--prefix="$prefix" --enable-static --disable-shared --with-pic)
-      if [[ $platform == linux ]]; then options+=(--enable-nasm); fi
-      ./configure "${options[@]}" CFLAGS=-fPIC
+      ./configure --prefix="$prefix" --enable-static --disable-shared --with-pic \
+        --disable-frontend --disable-decoder CFLAGS='-O2 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections'
       make -j"$jobs"
       make install
     )

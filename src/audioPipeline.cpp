@@ -95,15 +95,19 @@ public:
             throw std::bad_alloc();
         outputStream_->time_base = encoder_->time_base;
         CheckFFmpeg(avcodec_parameters_from_context(outputStream_->codecpar, encoder_.get()), "Failed to copy encoder parameters");
+        if (decoder_->sample_rate == encoder_->sample_rate && decoder_->sample_fmt == encoder_->sample_fmt &&
+            decoder_->ch_layout.nb_channels == encoder_->ch_layout.nb_channels &&
+            (decoder_->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC ||
+             av_channel_layout_compare(&decoder_->ch_layout, &encoder_->ch_layout) == 0))
+            return;
+
         SwrContext *resampler = nullptr;
         CheckFFmpeg(swr_alloc_set_opts2(&resampler, &encoder_->ch_layout, encoder_->sample_fmt, encoder_->sample_rate,
                                         &decoder_->ch_layout, decoder_->sample_fmt, decoder_->sample_rate, 0, nullptr),
                     "Failed to allocate resampler");
         resampler_.reset(resampler);
         CheckFFmpeg(swr_init(resampler_.get()), "Failed to initialize resampler");
-        fifo_.reset(av_audio_fifo_alloc(encoder_->sample_fmt, encoder_->ch_layout.nb_channels, 1));
-        if (!fifo_)
-            throw std::bad_alloc();
+        resampledFrame_ = OwnFFmpeg<av_frame_free>(av_frame_alloc());
     }
 
     int SampleRate() const { return encoder_->sample_rate; }
@@ -114,8 +118,10 @@ public:
         int result;
         while ((result = avcodec_receive_frame(decoder_.get(), decodedFrame_.get())) >= 0)
         {
-            Resample(decodedFrame_.get());
-            DrainFifo(false);
+            if (resampler_)
+                Resample(decodedFrame_.get());
+            else
+                Submit(decodedFrame_.get());
         }
         if (result != AVERROR(EAGAIN) && result != AVERROR_EOF)
             CheckFFmpeg(result, "Failed to decode audio");
@@ -124,16 +130,21 @@ public:
     void Finish()
     {
         Decode(nullptr);
-        while (Resample(nullptr) > 0)
-            DrainFifo(false);
-        DrainFifo(true);
+        if (resampler_)
+            while (Resample(nullptr) > 0) {}
+        if (buffered_)
+        {
+            // avcodec_send_frame pads the final frame for fixed-size encoders.
+            pending_->nb_samples = buffered_;
+            Encode(pending_.get());
+        }
         Encode(nullptr);
     }
 
 private:
     void PrepareFrame(AVFrame *frame, int sampleCount)
     {
-        if (frame->nb_samples == sampleCount && av_frame_is_writable(frame))
+        if (frame->nb_samples >= sampleCount && av_frame_is_writable(frame))
             return;
         av_frame_unref(frame);
         frame->format = encoder_->sample_fmt;
@@ -155,36 +166,49 @@ private:
                                           frame ? const_cast<const uint8_t **>(frame->extended_data) : nullptr, inputSamples);
         CheckFFmpeg(converted, "Failed to resample audio");
         if (converted > 0)
-            CheckFFmpeg(av_audio_fifo_write(fifo_.get(), reinterpret_cast<void **>(resampledFrame_->extended_data), converted),
-                        "Failed to buffer resampled audio");
+        {
+            const int allocated = resampledFrame_->nb_samples;
+            resampledFrame_->nb_samples = converted;
+            Submit(resampledFrame_.get());
+            resampledFrame_->nb_samples = allocated;
+        }
         return converted;
     }
 
-    void DrainFifo(bool final)
+    void Submit(AVFrame *frame)
     {
-        int available;
-        while ((available = av_audio_fifo_size(fifo_.get())) > 0)
+        const int size = encoder_->frame_size;
+        if (!size || (!buffered_ && frame->nb_samples == size))
+            return Encode(frame);
+
+        // Assemble fixed-size frames directly, keeping at most one partial frame.
+        if (!pending_)
+            pending_ = OwnFFmpeg<av_frame_free>(av_frame_alloc());
+        for (int offset = 0; offset < frame->nb_samples;)
         {
-            const int frameSize = encoder_->frame_size;
-            if (!final && frameSize > available)
-                break;
-            const int samples = frameSize > 0 ? std::min(available, frameSize) : available;
-            const bool pad = samples < frameSize && !(encoder_->codec->capabilities & AV_CODEC_CAP_SMALL_LAST_FRAME);
-            PrepareFrame(encodedFrame_.get(), pad ? frameSize : samples);
-            CheckFFmpeg(av_audio_fifo_read(fifo_.get(), reinterpret_cast<void **>(encodedFrame_->extended_data), samples),
-                        "Failed to read buffered audio");
-            if (pad)
-                CheckFFmpeg(av_samples_set_silence(encodedFrame_->extended_data, samples, frameSize - samples,
-                                                   encoder_->ch_layout.nb_channels, encoder_->sample_fmt),
-                            "Failed to pad final audio frame");
-            encodedFrame_->pts = nextPts_;
-            nextPts_ += encodedFrame_->nb_samples;
-            Encode(encodedFrame_.get());
+            if (!buffered_)
+                PrepareFrame(pending_.get(), size);
+            const int count = std::min(size - buffered_, frame->nb_samples - offset);
+            CheckFFmpeg(av_samples_copy(pending_->extended_data, frame->extended_data, buffered_, offset, count,
+                                         encoder_->ch_layout.nb_channels, encoder_->sample_fmt),
+                        "Failed to assemble audio frame");
+            offset += count;
+            buffered_ += count;
+            if (buffered_ == size)
+            {
+                Encode(pending_.get());
+                buffered_ = 0;
+            }
         }
     }
 
-    void Encode(const AVFrame *frame)
+    void Encode(AVFrame *frame)
     {
+        if (frame)
+        {
+            frame->pts = nextPts_;
+            nextPts_ += frame->nb_samples;
+        }
         CheckFFmpeg(avcodec_send_frame(encoder_.get(), frame), "Failed to encode audio frame");
         int result;
         while ((result = avcodec_receive_packet(encoder_.get(), outputPacket_.get())) >= 0)
@@ -201,10 +225,9 @@ private:
     AVStream *outputStream_;
     FFmpegPtr<AVCodecContext, avcodec_free_context> decoder_, encoder_;
     FFmpegPtr<SwrContext, swr_free> resampler_;
-    std::unique_ptr<AVAudioFifo, decltype(&av_audio_fifo_free)> fifo_{nullptr, av_audio_fifo_free};
     FFmpegPtr<AVFrame, av_frame_free> decodedFrame_ = OwnFFmpeg<av_frame_free>(av_frame_alloc());
-    FFmpegPtr<AVFrame, av_frame_free> resampledFrame_ = OwnFFmpeg<av_frame_free>(av_frame_alloc());
-    FFmpegPtr<AVFrame, av_frame_free> encodedFrame_ = OwnFFmpeg<av_frame_free>(av_frame_alloc());
+    FFmpegPtr<AVFrame, av_frame_free> resampledFrame_, pending_;
+    int buffered_ = 0;
     FFmpegPtr<AVPacket, av_packet_free> outputPacket_ = OwnFFmpeg<av_packet_free>(av_packet_alloc());
     int64_t nextPts_ = 0;
 };
@@ -218,7 +241,7 @@ void CloseOutput(AVFormatContext *output)
 
 int Convert(const std::string &inputPath, const std::string &outputPath, const AudioFormat &format, int requestedRate)
 {
-    auto input = OpenMedia(inputPath);
+    auto input = OpenMedia(inputPath, AVMEDIA_TYPE_AUDIO);
     AVFormatContext *raw = nullptr;
     CheckFFmpeg(avformat_alloc_output_context2(&raw, nullptr, format.muxer, outputPath.c_str()), "Failed to allocate output context");
     std::unique_ptr<AVFormatContext, decltype(&CloseOutput)> output(raw, CloseOutput);

@@ -104,13 +104,10 @@ jobs:
           codesign --verify --strict build/Release/ffmpegAddon.node
           otool -L build/Release/ffmpegAddon.node
 
-      - name: Stage binary and declarations
+      - name: Stage SnowLuma binary
         run: |
           mkdir -p build/artifact
           cp build/Release/ffmpegAddon.node build/artifact/ffmpegAddon.${{ matrix.target }}.node
-          cp index.d.ts build/artifact/
-          cd build/artifact
-          node -e "const fs = require('node:fs'); for (const f of process.argv.slice(1)) console.log(require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex') + '  ' + f)" *.node index.d.ts > SHA256SUMS
       - name: Test packaged addon and SnowLuma API compatibility
         env:
           FFMPEG_ADDON_PATH: build/artifact/ffmpegAddon.${{ matrix.target }}.node
@@ -118,12 +115,5 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: ffmpeg-addon-${{ matrix.artifact }}
-          path: build/artifact/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v6
-        with:
-          name: ffmpeg-libs-${{ matrix.artifact }}
-          path: |
-            ffmpeg_out/include
-            ffmpeg_out/lib
+          path: build/artifact/ffmpegAddon.${{ matrix.target }}.node
           if-no-files-found: error

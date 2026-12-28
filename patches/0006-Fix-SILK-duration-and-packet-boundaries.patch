@@ -20,7 +20,14 @@ diff --git a/libavformat/ntsilk.c b/libavformat/ntsilk.c
  } NTSilkDemuxerContext;
  
  static int ntsilk_probe_skp(const AVProbeData *p)
-@@ -32,94 +35,90 @@
+@@ -27,99 +30,82 @@
+ static int ntsilk_probe_tct(const AVProbeData *p)
+ {
+-    if (!memcmp(p->buf, NTSILK_TCT_HEADER, sizeof(NTSILK_TCT_HEADER)))
++    if ((p->buf[0] == 0x02 || p->buf[0] == 0x03) &&
++        !memcmp(p->buf + 1, NTSILK_SKP_HEADER, sizeof(NTSILK_SKP_HEADER)))
+       return AVPROBE_SCORE_MAX;
+     else
          return 0;
  }
  
@@ -81,9 +88,7 @@ diff --git a/libavformat/ntsilk.c b/libavformat/ntsilk.c
 +{
 +    NTSilkDemuxerContext *context = format->priv_data;
 +    AVStream *stream;
-+    AVPacket packet = {0};
 +    int64_t position;
-+    int result;
 +
 +    position = avio_skip(format->pb, header_size);
 +    if (position < 0)
@@ -122,18 +127,7 @@ diff --git a/libavformat/ntsilk.c b/libavformat/ntsilk.c
 +    stream->start_time = 0;
 +    avpriv_set_pts_info(stream, 64, 1, stream->codecpar->sample_rate);
 +    context->next_pts = 0;
-+
-+    if (format->pb->seekable & AVIO_SEEKABLE_NORMAL) {
-+        while ((result = ntsilk_read_packet_s16le(format, &packet)) >= 0)
-+            av_packet_unref(&packet);
-+        if (result != AVERROR_EOF)
-+            return result;
-+        stream->duration = context->next_pts;
-+        position = avio_seek(format->pb, position, SEEK_SET);
-+        if (position < 0)
-+            return position;
-+        context->next_pts = 0;
-     }
+-    }
 -
 -    st = avformat_new_stream(s, NULL);
 -    if (!st)

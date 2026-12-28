@@ -115,14 +115,17 @@ target_link_libraries(${PROJECT_NAME} PRIVATE ${_found_libs})
 target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_FFMPEG=1)
 if(MSVC)
     target_compile_definitions(${PROJECT_NAME} PRIVATE BUILDING_NODE_EXTENSION)
+    target_compile_options(${PROJECT_NAME} PRIVATE /Gy /Gw)
+    target_link_options(${PROJECT_NAME} PRIVATE $<$<CONFIG:Release>:/OPT:REF,ICF>)
 elseif(APPLE)
     target_compile_options(${PROJECT_NAME} PRIVATE -fvisibility=hidden)
+    target_link_options(${PROJECT_NAME} PRIVATE $<$<CONFIG:Release>:-Wl,-dead_strip,-x>)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         "-framework CoreFoundation" "-framework CoreVideo" z
     )
 else()
-    target_compile_options(${PROJECT_NAME} PRIVATE -fvisibility=hidden)
-    target_link_options(${PROJECT_NAME} PRIVATE -Wl,--exclude-libs,ALL)
+    target_compile_options(${PROJECT_NAME} PRIVATE -fvisibility=hidden -ffunction-sections -fdata-sections)
+    target_link_options(${PROJECT_NAME} PRIVATE -Wl,--exclude-libs,ALL $<$<CONFIG:Release>:-Wl,--gc-sections,--strip-all>)
 endif()
 
 # 链接 Node.js 运行时库（由 cmake-js 提供）

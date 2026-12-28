@@ -1,7 +1,10 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { brotliDecompressSync } = require('node:zlib');
 const jpeg = require('jpeg-js');
 const { PNG } = require('pngjs');
 
@@ -66,6 +69,28 @@ if (process.argv[2] === '--probe') {
         const image = jpeg.decode(info.image, { useTArray: true });
         assert.deepEqual([image.width, image.height], [1920, 480]);
         assert.ok(image.data[0] > 200 && image.data.at(-2) > 200);
+    });
+
+    test('includes the full AAC track and its start offset in MP4 duration', async () => {
+        const addon = require(addonPath);
+        for (const [name, seconds] of [['long-audio.mp4', 1.5], ['offset-audio.mp4', 1.499333]]) {
+            const video = path.join(__dirname, 'fixtures', name);
+            assert.equal(await addon.getDuration(video), seconds, name);
+            assert.equal((await addon.getVideoInfo(video)).duration, seconds, name);
+        }
+    });
+
+    test('keeps high-frequency JPEG covers within 900 KiB and preserves source dimensions', async (t) => {
+        const dir = mkdtempSync(path.join(tmpdir(), 'ffmpeg-cover-'));
+        t.after(() => rmSync(dir, { recursive: true, force: true }));
+        const video = path.join(dir, 'tiled.avi');
+        writeFileSync(video, brotliDecompressSync(readFileSync(path.join(__dirname, 'fixtures', 'tiled.avi.br'))));
+        const info = await require(addonPath).getVideoInfo(video);
+        assert.deepEqual([info.width, info.height], [1920, 1920]);
+        assert.ok(info.image.length <= 900 * 1024, `JPEG is ${info.image.length} bytes`);
+        const image = jpeg.decode(info.image, { useTArray: true });
+        assert.equal(image.width, image.height);
+        assert.ok(image.width > 0 && image.width < info.width);
     });
 
     for (const fixture of ['black-360x480.mp4', 'red-blue-360x480.mp4']) {

@@ -2,18 +2,58 @@
 #include "mediaInput.h"
 #include "mediaWorker.h"
 #include <algorithm>
-#include <cstring>
 
+extern "C"
+{
+#include <libavutil/opt.h>
+}
+
+namespace
+{
+constexpr int MaxEdge = 1920;
+constexpr size_t MaxJpegBytes = 900 * 1024;
+
+// JPEG uses centered samples. Expand limited-range video levels and repeat
+// the last pixel or row when a block crosses the visible frame boundary.
+template<int Size>
+void LoadBlock(const AVFrame *frame, int plane, int x, int y, float *block)
+{
+    const bool full = frame->color_range == AVCOL_RANGE_JPEG || frame->format == AV_PIX_FMT_YUVJ420P;
+    const float scale = full ? 1.f : 255.f / (plane ? 224 : 219);
+    const float offset = plane ? 128 * scale : 128 + (full ? 0 : 16 * scale);
+    const int width = plane ? (frame->width + 1) / 2 : frame->width;
+    const int height = plane ? (frame->height + 1) / 2 : frame->height;
+    const int count = std::min(Size, width - x);
+    for (int row = 0; row < Size; ++row, block += Size)
+    {
+        const auto *src = frame->data[plane] + std::min(y + row, height - 1) * frame->linesize[plane] + x;
+        for (int col = 0; col < count; ++col)
+            block[col] = src[col] * scale - offset;
+        std::fill(block + count, block + Size, block[count - 1]);
+    }
+}
+
+bool LoadYuv420(void *context, const void *data, int x, int y, float *luma, float *u, float *v)
+{
+    // Stop an oversized attempt before encoding the remaining blocks.
+    if (static_cast<const std::vector<uint8_t> *>(context)->size() > MaxJpegBytes)
+        return false;
+    const auto *frame = static_cast<const AVFrame *>(data);
+    LoadBlock<16>(frame, 0, x, y, luma);
+    LoadBlock<8>(frame, 1, x / 2, y / 2, u);
+    LoadBlock<8>(frame, 2, x / 2, y / 2, v);
+    return true;
+}
+}
+
+#define STBIW_JPEG_YUV420 LoadYuv420
+#define STB_IMAGE_WRITE_STATIC
+#define STBI_WRITE_NO_STDIO
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
 namespace
 {
-// Keep some headroom below QQ's 1 MiB cover limit.
-constexpr int MaxEdge = 1920;
-constexpr size_t MaxJpegBytes = 900 * 1024;
-constexpr int MinQuality = 30;
-
 auto FirstFrame(AVFormatContext *input, const AVStream *stream, const AVCodec *codec)
 {
     auto decoder = OpenDecoder(stream, codec);
@@ -46,38 +86,51 @@ auto FirstFrame(AVFormatContext *input, const AVStream *stream, const AVCodec *c
     }
 }
 
-auto ScaleCover(const AVFrame *frame)
+auto ScaleCover(const AVFrame *frame, AVPixelFormat format, int maxEdge)
 {
-    auto rgb = OwnFFmpeg<av_frame_free>(av_frame_alloc());
-    rgb->format = AV_PIX_FMT_RGB24;
-    rgb->width = frame->width;
-    rgb->height = frame->height;
+    auto cover = OwnFFmpeg<av_frame_free>(av_frame_alloc());
+    cover->format = format;
+    cover->color_range = AVCOL_RANGE_JPEG;
+    cover->width = frame->width;
+    cover->height = frame->height;
     const int edge = std::max(frame->width, frame->height);
-    if (edge > MaxEdge)
+    if (edge > maxEdge)
     {
-        const double scale = static_cast<double>(MaxEdge) / edge;
-        rgb->width = std::max(2, static_cast<int>(frame->width * scale) & ~1);
-        rgb->height = std::max(2, static_cast<int>(frame->height * scale) & ~1);
+        const double scale = static_cast<double>(maxEdge) / edge;
+        cover->width = std::max(2, static_cast<int>(frame->width * scale) & ~1);
+        cover->height = std::max(2, static_cast<int>(frame->height * scale) & ~1);
     }
 
     // swscale needs aligned rows, including padding for the last SIMD store.
-    CheckFFmpeg(av_frame_get_buffer(rgb.get(), 32), "Failed to allocate cover");
-    std::unique_ptr<SwsContext, decltype(&sws_freeContext)> scaler(
-        sws_getContext(frame->width, frame->height, static_cast<AVPixelFormat>(frame->format),
-                       rgb->width, rgb->height, AV_PIX_FMT_RGB24, SWS_BILINEAR, nullptr, nullptr, nullptr),
-        sws_freeContext);
+    CheckFFmpeg(av_frame_get_buffer(cover.get(), 32), "Failed to allocate cover");
+    std::unique_ptr<SwsContext, decltype(&sws_freeContext)> scaler(sws_alloc_context(), sws_freeContext);
     if (!scaler)
-        throw std::runtime_error("Failed to create video scaler");
-    if (sws_scale(scaler.get(), frame->data, frame->linesize, 0, frame->height, rgb->data, rgb->linesize) != rgb->height)
+        throw std::bad_alloc();
+    auto set = [&](const char *key, int value) { CheckFFmpeg(av_opt_set_int(scaler.get(), key, value, 0), key); };
+    set("srcw", frame->width);
+    set("srch", frame->height);
+    set("src_format", frame->format);
+    set("src_range", frame->color_range == AVCOL_RANGE_JPEG);
+    set("dstw", cover->width);
+    set("dsth", cover->height);
+    set("dst_format", format);
+    set("dst_range", 1);
+    set("sws_flags", SWS_BILINEAR);
+    CheckFFmpeg(sws_init_context(scaler.get(), nullptr, nullptr), "Failed to configure video scaler");
+    if (sws_scale(scaler.get(), frame->data, frame->linesize, 0, frame->height, cover->data, cover->linesize) != cover->height)
         throw std::runtime_error("Failed to scale video frame");
-    return rgb;
+    return cover;
 }
 
 void AppendImage(void *context, void *data, int size)
 {
     auto &image = *static_cast<std::vector<uint8_t> *>(context);
     const auto *bytes = static_cast<const uint8_t *>(data);
-    image.insert(image.end(), bytes, bytes + size);
+    // stb emits JPEG entropy data one byte at a time.
+    if (size == 1)
+        image.push_back(*bytes);
+    else
+        image.insert(image.end(), bytes, bytes + size);
 }
 
 class GetVideoInfoWorker final : public MediaWorker
@@ -89,7 +142,7 @@ public:
 private:
     void Execute() override
     {
-        auto input = OpenMedia(path_);
+        auto input = OpenMedia(path_, AVMEDIA_TYPE_VIDEO);
         const AVCodec *codec = nullptr;
         const int index = av_find_best_stream(input.get(), AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
         CheckFFmpeg(index, "No video stream");
@@ -103,31 +156,34 @@ private:
         else if (stream->duration != AV_NOPTS_VALUE)
             duration_ = stream->duration * av_q2d(stream->time_base);
 
-        auto rgb = ScaleCover(frame.get());
-        auto *pixels = rgb->data[0];
-        const int stride = rgb->linesize[0];
+        input.reset();
         if (format_ == "png")
         {
-            if (!stbi_write_png_to_func(AppendImage, &image_, rgb->width, rgb->height, 3, pixels, stride))
+            auto rgb = ScaleCover(frame.get(), AV_PIX_FMT_RGB24, MaxEdge);
+            frame.reset();
+            if (!stbi_write_png_to_func(AppendImage, &image_, rgb->width, rgb->height, 3, rgb->data[0], rgb->linesize[0]))
                 throw std::runtime_error("Failed to encode PNG cover");
             return;
         }
 
-        // Only the JPEG writer requires tightly packed rows. Compact in place
-        // after swscale has finished; adjacent source and destination rows overlap.
-        const int rowBytes = rgb->width * 3;
-        if (stride != rowBytes)
+        if (std::max(width_, height_) > MaxEdge ||
+            (frame->format != AV_PIX_FMT_YUV420P && frame->format != AV_PIX_FMT_YUVJ420P))
+            frame = ScaleCover(frame.get(), AV_PIX_FMT_YUV420P, MaxEdge);
+        for (;;)
         {
-            for (int row = 1; row < rgb->height; ++row)
-                std::memmove(pixels + row * rowBytes, pixels + row * stride, rowBytes);
-        }
-        for (int quality = 85;; quality = std::max(MinQuality, quality - 15))
-        {
-            image_.clear();
-            if (!stbi_write_jpg_to_func(AppendImage, &image_, rgb->width, rgb->height, 3, pixels, quality))
-                throw std::runtime_error("Failed to encode JPEG cover");
-            if (image_.size() <= MaxJpegBytes || quality == MinQuality)
+            for (int quality : {85, 60, 35})
+            {
+                image_.clear();
+                const int ok = stbi_write_jpg_to_func(AppendImage, &image_, frame->width, frame->height, 3, frame.get(), quality);
+                if (image_.size() > MaxJpegBytes)
+                    continue;
+                if (!ok)
+                    throw std::runtime_error("Failed to encode JPEG cover");
+                if (image_.capacity() > MaxJpegBytes)
+                    image_.shrink_to_fit();
                 return;
+            }
+            frame = ScaleCover(frame.get(), AV_PIX_FMT_YUV420P, std::max(frame->width, frame->height) * 3 / 4);
         }
     }
 
@@ -139,7 +195,11 @@ private:
         result.Set("duration", duration_);
         result.Set("format", format_);
         result.Set("videoCodec", videoCodec_);
-        result.Set("image", Napi::Buffer<uint8_t>::Copy(Env(), image_.data(), image_.size()));
+        auto *data = image_.data();
+        const auto size = image_.size();
+        // Keep the vector alive with the Buffer. Sandboxed runtimes get a copy.
+        result.Set("image", Napi::Buffer<uint8_t>::NewOrCopy(Env(), data, size,
+            [image = std::move(image_)](Napi::Env, uint8_t *) {}));
         return result;
     }
 

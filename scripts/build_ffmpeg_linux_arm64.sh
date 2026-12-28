@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/ffmpeg-common.sh"
-build_unix --disable-asm
+build_unix

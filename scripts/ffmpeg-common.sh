@@ -7,7 +7,6 @@ FFMPEG_FLAGS=(
   --disable-debug --enable-small --enable-stripping
   --disable-avdevice --disable-network --disable-avfilter --enable-protocol=file
   --enable-avformat --enable-avcodec --enable-avutil --enable-swscale --enable-swresample
-  --enable-filter=scale --enable-filter=aresample
 
   --enable-demuxer=mov --enable-demuxer=matroska --enable-demuxer=avi --enable-demuxer=flv
   --enable-demuxer=aac --enable-demuxer=mp3 --enable-demuxer=ogg --enable-demuxer=wav
@@ -18,7 +17,7 @@ FFMPEG_FLAGS=(
   --enable-demuxer=ntsilk_tct_s16le --enable-muxer=ntsilk_tct_s16le
   --enable-decoder=ntsilk_skp_s16le --enable-encoder=ntsilk_skp_s16le
 
-  --enable-decoder=aac --enable-decoder=mp3 --enable-decoder=vorbis --enable-decoder=opus
+  --enable-decoder=aac --enable-decoder=vorbis --enable-decoder=opus
   --enable-decoder=flac --enable-decoder=pcm_s16le --enable-decoder=pcm_f32le
   --enable-decoder=amrnb --enable-decoder=libspeex --enable-decoder=wmav1
   --enable-decoder=wmav2 --enable-decoder=amrwb --enable-decoder=mp3float
@@ -28,7 +27,7 @@ FFMPEG_FLAGS=(
   --enable-version3 --enable-libopencore-amrnb --enable-libspeex --enable-libmp3lame
   --enable-encoder=aac --enable-encoder=opus --enable-encoder=flac --enable-encoder=pcm_s16le
   --enable-encoder=libopencore_amrnb --enable-encoder=libspeex
-  --enable-encoder=wmav1 --enable-encoder=wmav2 --enable-encoder=libmp3lame
+  --enable-encoder=wmav2 --enable-encoder=libmp3lame
 
   --enable-muxer=mp3 --enable-muxer=mp4 --enable-muxer=ipod --enable-muxer=asf
   --enable-muxer=pcm_s16le --enable-muxer=ogg --enable-muxer=wav --enable-muxer=flac
@@ -36,7 +35,6 @@ FFMPEG_FLAGS=(
   --enable-parser=h264 --enable-parser=hevc --enable-parser=aac
   --enable-parser=mpegaudio --enable-parser=vorbis
   --enable-parser=opus --enable-parser=amr
-  --enable-bsf=h264_mp4toannexb --enable-bsf=hevc_mp4toannexb
   --pkg-config-flags=--static
 )
 
@@ -54,7 +52,6 @@ build_ffmpeg() {
 build_unix() {
   export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
   build_ffmpeg "$@" --enable-pic \
-    --extra-cflags="-fPIC -DPIC -I$PREFIX/include" \
-    --extra-cxxflags="-fPIC -DPIC -I$PREFIX/include" \
+    --extra-cflags="-fPIC -DPIC -fvisibility=hidden -ffunction-sections -fdata-sections -I$PREFIX/include" \
     --extra-ldflags="-fPIC -L$PREFIX/lib"
 }

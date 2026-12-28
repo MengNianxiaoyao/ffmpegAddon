@@ -4,8 +4,8 @@ NapCat 使用的 Node-API 原生模块，支持音频转码、SILK 编解码、�
 
 ## 接口
 
-- `getDuration(path)` 返回秒数，保留小数。SILK 时长按音频包计算。
-- `getVideoInfo(path, format?)` 返回 `{ width, height, duration, format, videoCodec, image }`。宽高是原视频尺寸，`duration` 单位为秒。`image` 是首帧封面的 Buffer，最长边为 1920 像素，支持 `jpg`（默认）和 `png`。
+- `getDuration(path)` 返回秒数，保留小数。SILK 按包内实际帧数计时，每帧 20 毫秒。支持标准头及带 `0x02`、`0x03` 前缀的语音文件，无需扩展名。
+- `getVideoInfo(path, format?)` 返回 `{ width, height, duration, format, videoCodec, image }`。宽高是原视频尺寸，`duration` 单位为秒。`image` 是首帧封面的 Buffer，最长边不超过 1920 像素。默认 `jpg`，超过 900 KiB 时先降低质量，再按比例缩小封面。`png` 不限制字节数。
 - `convertToNTSilkTct(input, output)` 写入 QQ 使用的 NT SILK，成功时返回 `undefined`。
 - `decodeAudioToPCM(input, output, sampleRate?)` 写入无文件头的单声道 16 位小端 PCM，返回 `{ result: true, sampleRate }`。
 - `decodeAudioToFmt(input, output, format, sampleRate?)` 选择最佳音轨，输出单声道，返回 `{ result: true, channels: 1, sampleRate, format }`。支持 `mp3`、`amr`、`wma`、`m4a`、`spx`、`ogg`（Opus）、`wav`、`flac`、`pcm` 和 `ntsilk`。
@@ -45,7 +45,7 @@ pnpm run build
 
 `pnpm bench` 对 SILK 编码、时长读取、解码和视频封面提取分别预热 5 次、采样 50 次，输出 p50 / p95 耗时（毫秒）、进程峰值 RSS（KiB）、模块大小及 SHA-256。测试和基准均可通过 `FFMPEG_ADDON_PATH` 指定已有 `.node` 文件的绝对路径。
 
-五个平台的 CI 都对 `ffmpegAddon.<platform>.<arch>.node` 运行全量测试，包括使用 `process.dlopen` 加载模块的 [SnowLuma 接口兼容测试](test/snowluma.test.js)。通过后随附 `index.d.ts` 和 `SHA256SUMS` 上传。
+五个平台的 CI 都对 `ffmpegAddon.<platform>.<arch>.node` 运行全量测试，包括使用 `process.dlopen` 加载模块的 [SnowLuma 接口兼容测试](test/snowluma.test.js)。每个 `ffmpeg-addon-*` 压缩包只含该平台通过测试的 `.node`，可直接放入 SnowLuma 的 `packages/runtime/native/ffmpeg/`。静态库仅用于构建，类型声明保留在仓库中。下载包的 SHA-256 可与 GitHub Actions 的产物摘要核对。
 
 真实的 SnowLuma 集成测试在本地运行，公开 CI 无需访问私有仓库。在 Windows 或 Linux 上准备 SnowLuma 的独立副本（验证基线 `88377ed6d006ce2b835a23c27e79cfd5b10e6efd`），将对应平台的模块替换到 `packages/runtime/native/ffmpeg/`，在副本根目录执行 `pnpm --filter @snowluma/protocol... install --frozen-lockfile` 和 `pnpm test:native`。该版本的原生测试不覆盖 macOS。
 

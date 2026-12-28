@@ -1476,7 +1476,11 @@ static int stbi_write_jpg_core(stbi__write_context *s, int width, int height, in
    }
 
    quality = quality ? quality : 90;
+#ifdef STBIW_JPEG_YUV420
+   subsample = 1;
+#else
    subsample = quality <= 90 ? 1 : 0;
+#endif
    quality = quality < 1 ? 1 : quality > 100 ? 100 : quality;
    quality = quality < 50 ? 5000 / quality : 200 - quality * 2;
 
@@ -1533,6 +1537,11 @@ static int stbi_write_jpg_core(stbi__write_context *s, int width, int height, in
       if(subsample) {
          for(y = 0; y < height; y += 16) {
             for(x = 0; x < width; x += 16) {
+#ifdef STBIW_JPEG_YUV420
+               float Y[256], subU[64], subV[64];
+               if (!STBIW_JPEG_YUV420(s->context, data, x, y, Y, subU, subV))
+                  return 0;
+#else
                float Y[256], U[256], V[256];
                for(row = y, pos = 0; row < y+16; ++row) {
                   // row >= height => use last input row
@@ -1547,6 +1556,7 @@ static int stbi_write_jpg_core(stbi__write_context *s, int width, int height, in
                      V[pos]= +0.50000f*r - 0.41869f*g - 0.08131f*b;
                   }
                }
+#endif
                DCY = stbiw__jpg_processDU(s, &bitBuf, &bitCnt, Y+0,   16, fdtbl_Y, DCY, YDC_HT, YAC_HT);
                DCY = stbiw__jpg_processDU(s, &bitBuf, &bitCnt, Y+8,   16, fdtbl_Y, DCY, YDC_HT, YAC_HT);
                DCY = stbiw__jpg_processDU(s, &bitBuf, &bitCnt, Y+128, 16, fdtbl_Y, DCY, YDC_HT, YAC_HT);
@@ -1554,6 +1564,7 @@ static int stbi_write_jpg_core(stbi__write_context *s, int width, int height, in
 
                // subsample U,V
                {
+#ifndef STBIW_JPEG_YUV420
                   float subU[64], subV[64];
                   int yy, xx;
                   for(yy = 0, pos = 0; yy < 8; ++yy) {
@@ -1563,6 +1574,7 @@ static int stbi_write_jpg_core(stbi__write_context *s, int width, int height, in
                         subV[pos] = (V[j+0] + V[j+1] + V[j+16] + V[j+17]) * 0.25f;
                      }
                   }
+#endif
                   DCU = stbiw__jpg_processDU(s, &bitBuf, &bitCnt, subU, 8, fdtbl_UV, DCU, UVDC_HT, UVAC_HT);
                   DCV = stbiw__jpg_processDU(s, &bitBuf, &bitCnt, subV, 8, fdtbl_UV, DCV, UVDC_HT, UVAC_HT);
                }

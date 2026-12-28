@@ -22,4 +22,4 @@ export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PAT
 export LIB="$prefix_win\lib;$LIB"
 export INCLUDE="$prefix_win\include;$INCLUDE"
 build_ffmpeg --toolchain=msvc --arch=x86_64 --target-os=win64 \
-  --extra-cflags="-I$prefix_win\include" --extra-ldflags="-LIBPATH:$prefix_win\lib"
+  --extra-cflags="-Gy -Gw -I$prefix_win\include" --extra-ldflags="-LIBPATH:$prefix_win\lib"
