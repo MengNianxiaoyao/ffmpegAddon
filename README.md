@@ -20,7 +20,7 @@
 使用 [.node-version](.node-version) 指定的 Node.js 和 [package.json](package.json) 中的 pnpm 版本。需要 Git、Bash、curl、tar、CMake 3.15+ 和 C++17 编译器。各平台依赖安装命令见 [构建工作流](.github/workflows/build-ffmpeg-and-addon.yml)。
 
 - Linux x64 / arm64：安装 GCC、Make、pkg-config 和汇编工具。
-- macOS x64 / arm64：安装 Xcode 命令行工具和 pkg-config，x64 还需要 NASM。CI 在 Apple Silicon 上构建两种架构，最低系统版本为 macOS 11.0。x64 构建为 CMake 设置 `CMAKE_OSX_ARCHITECTURES=x86_64`，通过 Rosetta 运行 LAME、FFmpeg 的构建脚本和 x64 Node.js 测试。
+- macOS x64 / arm64：安装 Xcode 命令行工具和 pkg-config，x64 还需要 NASM。CI 分别在 Intel 和 Apple Silicon 上原生构建和测试，最低系统版本为 macOS 11.0。Intel 构建使用经 SHA-256 校验的 NASM 3.02 官方二进制包。
 - Windows x64：使用 Visual Studio 2022 的 x64 开发环境和 Git Bash。构建 LAME 和 FFmpeg 时切换到继承该环境的 MSYS2 UCRT64，确保 `cl.exe`、`nmake`、`make`、`gawk`、`nasm` 和 `pkg-config` 可用。
 
 在干净的仓库根目录执行。首次构建时，[源码准备脚本](scripts/prepare-sources.sh) 获取固定提交的 FFmpeg 和 SILK，应用 `patches/` 和 `silk-patches/`，并校验 LAME 3.100 源码包。已有源码目录时脚本会停止，避免覆盖本地修改。[音频依赖配置](scripts/audio-codecs/CMakeLists.txt) 单独固定并校验 OpenCORE AMR 和 Speex。
