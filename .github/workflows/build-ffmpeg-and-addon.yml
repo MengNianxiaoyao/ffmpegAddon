@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+env:
+  FFMPEG_COMMIT: 7107f093d7dafaf60f30a350eba8926aded39952
+
 jobs:
   build-linux:
     name: Build on Ubuntu (x64)
@@ -39,15 +42,26 @@ jobs:
           ls -la "${PREFIX}/lib" || true
           ls -la "${PREFIX}/include" || true
 
-      - name: Clone FFmpeg release/7.1 into ffmpeg_src
+      - name: Build static AMR and Speex codecs
+        shell: bash
+        run: |
+          cmake -S scripts/audio-codecs -B build/audio-codecs -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$PREFIX"
+          cmake --build build/audio-codecs --config Release --parallel 2
+          cmake --install build/audio-codecs --config Release
+
+      - name: Checkout pinned FFmpeg into ffmpeg_src
         run: |
           rm -rf ffmpeg_src
-          git clone --depth 1 --branch release/7.1 https://github.com/FFmpeg/FFmpeg ffmpeg_src
+          git init ffmpeg_src
+          git -C ffmpeg_src remote add origin https://github.com/FFmpeg/FFmpeg
+          git -C ffmpeg_src fetch --depth 1 origin "$FFMPEG_COMMIT"
+          git -C ffmpeg_src checkout --detach FETCH_HEAD
 
       - name: Clone silk-v3-decoder
         run: |
           rm -rf silk-v3-decoder
           git clone https://github.com/kn007/silk-v3-decoder silk-v3-decoder
+          git -C silk-v3-decoder apply --ignore-whitespace ../silk-patches/0001-initialize-packet-inspection.patch
 
       - name: Apply repository patches to ffmpeg_src
         run: |
@@ -78,7 +92,11 @@ jobs:
       - name: Build Node addon (cmake-js)
         run: npx cmake-js build --arch=x64 --runtime=node
 
+      - name: Test native audio and video
+        run: npm test
+
       - name: Upload built addon
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-addon-linux
@@ -86,6 +104,7 @@ jobs:
             build/**/*.node
             Release/**/*.node
       - name: Upload FFmpeg headers and libs
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-libs-linux
@@ -124,15 +143,26 @@ jobs:
           ls -la "${PREFIX}/lib" || true
           ls -la "${PREFIX}/include" || true
 
-      - name: Clone FFmpeg release/7.1 into ffmpeg_src
+      - name: Build static AMR and Speex codecs
+        shell: bash
+        run: |
+          cmake -S scripts/audio-codecs -B build/audio-codecs -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$PREFIX"
+          cmake --build build/audio-codecs --config Release --parallel 2
+          cmake --install build/audio-codecs --config Release
+
+      - name: Checkout pinned FFmpeg into ffmpeg_src
         run: |
           rm -rf ffmpeg_src
-          git clone --depth 1 --branch release/7.1 https://github.com/FFmpeg/FFmpeg ffmpeg_src
+          git init ffmpeg_src
+          git -C ffmpeg_src remote add origin https://github.com/FFmpeg/FFmpeg
+          git -C ffmpeg_src fetch --depth 1 origin "$FFMPEG_COMMIT"
+          git -C ffmpeg_src checkout --detach FETCH_HEAD
 
       - name: Clone silk-v3-decoder
         run: |
           rm -rf silk-v3-decoder
           git clone https://github.com/kn007/silk-v3-decoder silk-v3-decoder
+          git -C silk-v3-decoder apply --ignore-whitespace ../silk-patches/0001-initialize-packet-inspection.patch
 
       - name: Apply repository patches to ffmpeg_src
         run: |
@@ -163,7 +193,11 @@ jobs:
       - name: Build Node addon (cmake-js)
         run: npx cmake-js build --arch=arm64 --runtime=node
 
+      - name: Test native audio and video
+        run: npm test
+
       - name: Upload built addon
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-addon-linux-arm64
@@ -172,6 +206,7 @@ jobs:
             Release/**/*.node
 
       - name: Upload FFmpeg headers and libs
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-libs-linux-arm64
@@ -191,6 +226,11 @@ jobs:
       - name: Setup MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Setup official Node.js for the MSVC addon
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+
       - name: Install MSYS2 and required packages
         id: msys2
         uses: msys2/setup-msys2@v2
@@ -204,17 +244,27 @@ jobs:
             mingw-w64-x86_64-nasm
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-pkg-config
-            mingw-w64-x86_64-nodejs
 
-      - name: Clone FFmpeg release/7.1 into ffmpeg_src
+      - name: Build static AMR and Speex codecs
+        shell: bash
+        run: |
+          cmake -S scripts/audio-codecs -B build/audio-codecs -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$PREFIX"
+          cmake --build build/audio-codecs --config Release --parallel 2
+          cmake --install build/audio-codecs --config Release
+
+      - name: Checkout pinned FFmpeg into ffmpeg_src
         run: |
           if (Test-Path ffmpeg_src) { Remove-Item -Recurse -Force ffmpeg_src }
-          git clone --depth 1 --branch release/7.1 https://github.com/FFmpeg/FFmpeg ffmpeg_src
+          git init ffmpeg_src
+          git -C ffmpeg_src remote add origin https://github.com/FFmpeg/FFmpeg
+          git -C ffmpeg_src fetch --depth 1 origin $env:FFMPEG_COMMIT
+          git -C ffmpeg_src checkout --detach FETCH_HEAD
 
       - name: Clone silk-v3-decoder
         run: |
           if (Test-Path silk-v3-decoder) { Remove-Item -Recurse -Force silk-v3-decoder }
           git clone https://github.com/kn007/silk-v3-decoder silk-v3-decoder
+          git -C silk-v3-decoder apply --ignore-whitespace ../silk-patches/0001-initialize-packet-inspection.patch
 
       - name: Apply repository patches to ffmpeg_src (Windows/msys2)
         env:
@@ -283,28 +333,22 @@ jobs:
           chmod +x ./scripts/build_ffmpeg_win.sh || true
           ./scripts/build_ffmpeg_win.sh "$(cygpath -u "$PREFIX")"
 
-      - name: Install npm deps (inside msys2)
-        shell: msys2 {0}
+      - name: Install npm deps with official Node.js
         run: |
-          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-          echo "--- Diagnostics before npm ci ---"
-          which node || true
-          node --version || true
-          which cmake || true
-          cmake --version || true
-          which pkg-config || true
-          pkg-config --version || true
+          node --version
+          node -p "process.execPath"
           npm ci
 
       - name: Configure Node addon (point to built FFmpeg) and build
-        shell: msys2 {0}
         run: |
-          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-          WIN_PREFIX="$(cygpath -w "$PREFIX")"
-          npx cmake-js configure -- -DFFMPEG_SOURCE_DIR="$WIN_PREFIX"
+          npx cmake-js configure -- "-DFFMPEG_SOURCE_DIR=$env:PREFIX"
           npx cmake-js build --arch=x64 --runtime=node
 
+      - name: Test native audio and video
+        run: npm test
+
       - name: Upload built addon
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-addon-windows
@@ -313,6 +357,7 @@ jobs:
             Release\**\*.node
             ffmpeg_out\lib\**\*.node
       - name: Upload FFmpeg headers and libs
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-libs-windows
@@ -321,17 +366,26 @@ jobs:
             ffmpeg_out\lib
 
   build-macos:
-    name: Build on macOS
-    runs-on: macos-latest
+    name: Build on macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
     env:
       PREFIX: ${{ github.workspace }}/ffmpeg_out
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install build dependencies (Homebrew)
         run: |
-          brew update
           brew install automake autoconf pkg-config yasm nasm libtool git python3
 
       - name: Build and install lame (static library)
@@ -347,15 +401,26 @@ jobs:
           ls -la "${PREFIX}/lib" || true
           ls -la "${PREFIX}/include" || true
 
-      - name: Clone FFmpeg release/7.1 into ffmpeg_src
+      - name: Build static AMR and Speex codecs
+        shell: bash
+        run: |
+          cmake -S scripts/audio-codecs -B build/audio-codecs -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$PREFIX"
+          cmake --build build/audio-codecs --config Release --parallel 2
+          cmake --install build/audio-codecs --config Release
+
+      - name: Checkout pinned FFmpeg into ffmpeg_src
         run: |
           rm -rf ffmpeg_src
-          git clone --depth 1 --branch release/7.1 https://github.com/FFmpeg/FFmpeg ffmpeg_src
+          git init ffmpeg_src
+          git -C ffmpeg_src remote add origin https://github.com/FFmpeg/FFmpeg
+          git -C ffmpeg_src fetch --depth 1 origin "$FFMPEG_COMMIT"
+          git -C ffmpeg_src checkout --detach FETCH_HEAD
 
       - name: Clone silk-v3-decoder
         run: |
           rm -rf silk-v3-decoder
           git clone https://github.com/kn007/silk-v3-decoder silk-v3-decoder
+          git -C silk-v3-decoder apply --ignore-whitespace ../silk-patches/0001-initialize-packet-inspection.patch
 
       - name: Apply repository patches to ffmpeg_src on macOS
         run: |
@@ -383,23 +448,31 @@ jobs:
         run: npx cmake-js configure -- -DFFMPEG_SOURCE_DIR="$PREFIX"
 
       - name: Build Node addon (cmake-js)
-        run: npx cmake-js build --arch=x64 --runtime=node
+        run: npx cmake-js build --arch=${{ matrix.arch }} --runtime=node
 
-      - name: Remove Code Signing Requirement (if any)
+      - name: Ad-hoc sign the macOS native addon
         run: |
-          find . -name "*.node" -exec codesign --remove-signature {} \; || true
+          codesign --force --sign - build/Release/ffmpegAddon.node
+          codesign --verify --strict build/Release/ffmpegAddon.node
+          file build/Release/ffmpegAddon.node
+          otool -L build/Release/ffmpegAddon.node
+
+      - name: Test native audio and video
+        run: npm test
 
       - name: Upload built addon
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: ffmpeg-addon-macos
+          name: ffmpeg-addon-macos-${{ matrix.arch }}
           path: |
             build/**/*.node
             Release/**/*.node
       - name: Upload FFmpeg headers and libs
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: ffmpeg-libs-macos
+          name: ffmpeg-libs-macos-${{ matrix.arch }}
           path: |
             ffmpeg_out/include
             ffmpeg_out/lib

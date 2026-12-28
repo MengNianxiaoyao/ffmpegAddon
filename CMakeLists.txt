@@ -42,6 +42,7 @@ set(ADDON_SOURCES
     src/convertNTSilk.cpp
     src/convertFile.cpp
     src/decodePCM.cpp
+    src/audioPipeline.cpp
 )
 
 # 添加 silk-v3-decoder silk/interface 和 silk/src 源文件
@@ -103,6 +104,15 @@ else()
     endif()
 endif()
 
+foreach(audio_codec opencore-amrnb speex)
+    find_library(audio_codec_library NAMES ${audio_codec} PATHS "${FFMPEG_LIB_DIR}" NO_DEFAULT_PATH)
+    if(NOT audio_codec_library)
+        message(FATAL_ERROR "Missing audio codec library: ${audio_codec}")
+    endif()
+    list(APPEND _found_libs "${audio_codec_library}")
+    unset(audio_codec_library CACHE)
+endforeach()
+
 # 链接 FFmpeg
 if(_found_libs)
     target_link_libraries(${PROJECT_NAME} PRIVATE ${_found_libs})
@@ -111,6 +121,9 @@ if(_found_libs)
         target_compile_definitions(${PROJECT_NAME} PRIVATE BUILDING_NODE_EXTENSION)
     elseif(APPLE)
         target_compile_options(${PROJECT_NAME} PRIVATE -fvisibility=hidden)
+        target_link_libraries(${PROJECT_NAME} PRIVATE
+            "-framework CoreFoundation" "-framework CoreVideo" z
+        )
     else()
         # Linux/Unix: 使用 -fvisibility=hidden 和版本脚本
         target_compile_options(${PROJECT_NAME} PRIVATE -fvisibility=hidden)
