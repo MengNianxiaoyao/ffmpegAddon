@@ -32,7 +32,8 @@ jobs:
             runner: macos-15
             artifact: macos-arm64
           - target: darwin.x64
-            runner: macos-15-intel
+            runner: macos-15
+            node_arch: x64
             artifact: macos-x64
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container || '' }}
@@ -54,6 +55,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
+          architecture: ${{ matrix.node_arch }}
       - uses: pnpm/action-setup@v6
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
@@ -61,22 +63,23 @@ jobs:
       - name: Prepare macOS build environment
         if: runner.os == 'macOS'
         run: |
-          if [[ "$RUNNER_ARCH" == X64 ]]; then brew install nasm; fi
+          if [[ '${{ matrix.target }}' == darwin.x64 ]]; then
+            brew install nasm
+            echo 'CMAKE_OSX_ARCHITECTURES=x86_64' >> "$GITHUB_ENV"
+          fi
           echo 'MACOSX_DEPLOYMENT_TARGET=11.0' >> "$GITHUB_ENV"
 
-      - uses: ilammy/msvc-dev-cmd@v1
-        if: runner.os == 'Windows'
       - uses: msys2/setup-msys2@v2
         if: runner.os == 'Windows'
         with:
+          msystem: UCRT64
           path-type: inherit
           cache: true
           update: true
           install: >-
             git gawk make diffutils
-            mingw-w64-x86_64-nasm
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-pkg-config
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
 
       - name: Fetch and patch pinned sources
         run: bash scripts/prepare-sources.sh
@@ -87,13 +90,19 @@ jobs:
           cmake --install build/audio-codecs --config Release
       - name: Build LAME and FFmpeg
         if: runner.os != 'Windows'
-        run: bash scripts/build-media.sh
+        run: |
+          if [[ '${{ matrix.target }}' == darwin.x64 ]]; then
+            arch -x86_64 /bin/bash scripts/build-media.sh
+          else
+            bash scripts/build-media.sh
+          fi
       - name: Build LAME and FFmpeg with MSVC
         if: runner.os == 'Windows'
-        shell: msys2 {0}
+        shell: cmd
         run: |
-          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-          bash scripts/build-media.sh
+          for /f "delims=" %%i in ('vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find VC\Auxiliary\Build\vcvars64.bat') do set "VCVARS=%%i"
+          call "%VCVARS%" || exit /b 1
+          call msys2 -c "bash scripts/build-media.sh"
 
       - name: Build Node-API addon
         run: pnpm run build
@@ -111,7 +120,9 @@ jobs:
       - name: Test packaged addon and SnowLuma API compatibility
         env:
           FFMPEG_ADDON_PATH: build/artifact/ffmpegAddon.${{ matrix.target }}.node
-        run: pnpm test
+        run: |
+          node -e "require('node:assert/strict').equal(process.platform + '.' + process.arch, '${{ matrix.target }}')"
+          pnpm test
       - uses: actions/upload-artifact@v6
         with:
           name: ffmpeg-addon-${{ matrix.artifact }}
