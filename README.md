@@ -43,7 +43,7 @@ pnpm run build
 
 `pnpm typecheck` 检查接口声明，`pnpm test` 运行全量测试。可用 `pnpm test:audio` 或 `pnpm test:video` 单独运行音视频回归，视频素材生成方法见 [fixtures](test/fixtures/README.md)。
 
-`pnpm bench` 对 SILK 编码、时长读取、解码和视频封面提取分别预热 5 次、采样 50 次，输出 p50 / p95 耗时（毫秒）、进程峰值 RSS（KiB）、模块大小及 SHA-256。测试和基准均可通过 `FFMPEG_ADDON_PATH` 指定已有 `.node` 文件的绝对路径。
+`pnpm bench` 对 SILK 编码、时长读取（1 秒和 30 秒）、解码和视频封面提取分别预热 5 次、采样 50 次，输出 p50 / p95 耗时（毫秒）、进程峰值 RSS（KiB）、模块大小及 SHA-256。测试和基准均可通过 `FFMPEG_ADDON_PATH` 指定已有 `.node` 文件的绝对路径。
 
 五个平台的 CI 都对 `ffmpegAddon.<platform>.<arch>.node` 运行全量测试，包括使用 `process.dlopen` 加载模块的 [SnowLuma 接口兼容测试](test/snowluma.test.js)。每个 `ffmpeg-addon-*` 压缩包只含该平台通过测试的 `.node`，可直接放入 SnowLuma 的 `packages/runtime/native/ffmpeg/`。静态库仅用于构建，类型声明保留在仓库中。下载包的 SHA-256 可与 GitHub Actions 的产物摘要核对。
 

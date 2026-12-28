@@ -63,6 +63,18 @@ test('SnowLuma: SILK headers and multi-frame packets work without a file extensi
         await assert.rejects(addon.getDuration(voice), /Invalid data/);
         await assert.rejects(addon.decodeAudioToPCM(voice, pcm), /Invalid data/);
     }
+
+    // Cross the AVIO buffer boundary with a mix of two- and five-frame packets.
+    const long = Buffer.concat([Buffer.from('#!SILK_V3'), ...Array(500).fill(packets)]);
+    writeFileSync(voice, long);
+    assert.equal(await addon.getDuration(voice), 70);
+    await addon.decodeAudioToPCM(voice, pcm);
+    assert.equal(readFileSync(pcm).length, 70 * 24000 * 2);
+    const oversized = Buffer.concat([Buffer.from([1, 4]), Buffer.alloc(1025)]);
+    for (const tail of [Buffer.from([0, 0]), Buffer.from([3, 0, 1, 2, 3]), oversized, packets.subarray(0, -1)]) {
+        writeFileSync(voice, Buffer.concat([long, tail]));
+        await assert.rejects(addon.getDuration(voice), /Invalid data/);
+    }
 });
 
 test('SnowLuma: extensionless NT SILK decodes to all eight get_record formats', async (t) => {

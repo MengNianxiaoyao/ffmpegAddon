@@ -10,17 +10,18 @@ diff --git a/libavformat/ntsilk.c b/libavformat/ntsilk.c
  #include "avformat.h"
  #include "avio_internal.h"
  #include "demux.h"
-@@ -13,7 +15,8 @@
+@@ -13,7 +15,9 @@
  static const uint8_t NTSILK_TCT_HEADER[10] = "\x02#!SILK_V3";
  
  typedef struct NTSilkDemuxerContext {
 -     int64_t pos; // msvc cant compile if empty struct
 +    const AVClass *class;
 +    int64_t next_pts;
++    int duration_only;
  } NTSilkDemuxerContext;
  
  static int ntsilk_probe_skp(const AVProbeData *p)
-@@ -27,99 +30,82 @@
+@@ -27,99 +31,100 @@
  static int ntsilk_probe_tct(const AVProbeData *p)
  {
 -    if (!memcmp(p->buf, NTSILK_TCT_HEADER, sizeof(NTSILK_TCT_HEADER)))
@@ -41,46 +42,56 @@ diff --git a/libavformat/ntsilk.c b/libavformat/ntsilk.c
 -    pos = avio_skip(pb, sizeof(NTSILK_SKP_HEADER));
 -    if (pos < 0) {
 -        return pos;
-+static int ntsilk_read_packet_s16le(AVFormatContext *format, AVPacket *packet)
++// Return the sample count. Only decoding needs an owned copy of the payload.
++static int ntsilk_read_record(AVIOContext *pb, AVPacket *packet)
 +{
-+    NTSilkDemuxerContext *context = format->priv_data;
++    uint8_t buffer[1024]; // SILK SDK MAX_ARITHM_BYTES
++    const uint8_t *data;
 +    uint8_t length_bytes[2];
 +    int result;
-+    int16_t length;
++    uint16_t length;
 +    SKP_Silk_TOC_struct toc;
 +
-+    result = avio_read(format->pb, length_bytes, sizeof(length_bytes));
++    result = avio_read(pb, length_bytes, sizeof(length_bytes));
 +    if (result < 0)
 +        return result;
 +    if (result != sizeof(length_bytes))
 +        return AVERROR_INVALIDDATA;
 +    length = AV_RL16(length_bytes);
-+    if (length == -1)
++    if (length == UINT16_MAX)
 +        return AVERROR_EOF;
-+    if (length <= 0)
++    // The range decoder initializes its state from the first four bytes.
++    if (length < 4 || length > sizeof(buffer))
 +        return AVERROR_INVALIDDATA;
 +
-+    result = av_new_packet(packet, length);
-+    if (result < 0)
-+        return result;
-+    packet->pos = avio_tell(format->pb);
-+    packet->stream_index = 0;
-+    result = avio_read(format->pb, packet->data, length);
-+    if (result != length) {
-+        av_packet_unref(packet);
++    result = ffio_read_indirect(pb, buffer, length, &data);
++    if (result != length)
 +        return result < 0 && result != AVERROR_EOF ? result : AVERROR_INVALIDDATA;
++    SKP_Silk_SDK_get_TOC(data, length, &toc);
++    if (toc.corrupt || toc.framesInPacket < 1 || toc.framesInPacket > SILK_MAX_FRAMES_PER_PACKET)
++        return AVERROR_INVALIDDATA;
++    if (packet) {
++        result = av_new_packet(packet, length);
++        if (result < 0)
++            return result;
++        memcpy(packet->data, data, length);
++        packet->pos = avio_tell(pb) - length;
      }
 -
 -    st = avformat_new_stream(s, NULL);
 -    if (!st)
-+    SKP_Silk_SDK_get_TOC(packet->data, length, &toc);
-+    if (toc.corrupt || toc.framesInPacket < 1 || toc.framesInPacket > 5) {
-+        av_packet_unref(packet);
-+        return AVERROR_INVALIDDATA;
-+    }
++    return toc.framesInPacket * 480;
++}
++
++static int ntsilk_read_packet_s16le(AVFormatContext *format, AVPacket *packet)
++{
++    NTSilkDemuxerContext *context = format->priv_data;
++    int samples = ntsilk_read_record(format->pb, packet);
++    if (samples < 0)
++        return samples;
 +    packet->pts = packet->dts = context->next_pts;
-+    packet->duration = toc.framesInPacket * 480;
-+    context->next_pts += packet->duration;
++    packet->duration = samples;
++    context->next_pts += samples;
 +    return 0;
 +}
 +
@@ -126,7 +137,15 @@ diff --git a/libavformat/ntsilk.c b/libavformat/ntsilk.c
 +    stream->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
 +    stream->start_time = 0;
 +    avpriv_set_pts_info(stream, 64, 1, stream->codecpar->sample_rate);
-+    context->next_pts = 0;
++    if (context->duration_only) {
++        int samples;
++        stream->duration = 0;
++        while ((samples = ntsilk_read_record(format->pb, NULL)) >= 0)
++            stream->duration += samples;
++        if (samples != AVERROR_EOF)
++            return samples;
++        format->duration = av_rescale_q(stream->duration, stream->time_base, AV_TIME_BASE_Q);
++    }
 -    }
 -
 -    st = avformat_new_stream(s, NULL);
@@ -190,6 +209,12 @@ diff --git a/libavformat/ntsilk.c b/libavformat/ntsilk.c
  }
  
  static int ntsilk_write_header_skp(AVFormatContext *s)
+@@ -147,3 +152,5 @@
+ static const AVOption ntsilk_demuxer_options[] = {
++    { "ntsilk_duration_only", "Count frames without retaining packets for decoding",
++      offsetof(NTSilkDemuxerContext, duration_only), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, AV_OPT_FLAG_DECODING_PARAM },
+     {0},
+ };
 diff --git a/libavcodec/ntsilk_skp_dec.c b/libavcodec/ntsilk_skp_dec.c
 --- a/libavcodec/ntsilk_skp_dec.c
 +++ b/libavcodec/ntsilk_skp_dec.c

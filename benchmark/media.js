@@ -43,6 +43,11 @@ async function run() {
         for (const [name, operation] of Object.entries({ encode, duration, decode, cover })) {
             milliseconds[name] = await measure(operation);
         }
+        // Repeat the encoded second without repeating the NT SILK header.
+        const encoded = fs.readFileSync(voice);
+        fs.writeFileSync(voice, Buffer.concat([encoded, ...Array(29).fill(encoded.subarray(10))]));
+        assert.equal(await duration(), 30);
+        milliseconds.duration30s = await measure(duration);
         const peakRssKiB = process.resourceUsage().maxRSS;
         const bytes = fs.readFileSync(binary);
         console.log(JSON.stringify({

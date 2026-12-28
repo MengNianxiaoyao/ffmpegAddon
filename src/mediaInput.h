@@ -38,7 +38,12 @@ auto OwnFFmpeg(T *value)
 inline auto OpenMedia(const std::string &path, AVMediaType decodeType = AVMEDIA_TYPE_UNKNOWN)
 {
     AVFormatContext *raw = nullptr;
-    CheckFFmpeg(avformat_open_input(&raw, path.c_str(), nullptr, nullptr), "Failed to open input");
+    AVDictionary *options = nullptr;
+    if (decodeType == AVMEDIA_TYPE_UNKNOWN)
+        CheckFFmpeg(av_dict_set(&options, "ntsilk_duration_only", "1", 0), "Failed to set SILK duration option");
+    int result = avformat_open_input(&raw, path.c_str(), nullptr, &options);
+    av_dict_free(&options);
+    CheckFFmpeg(result, "Failed to open input");
     auto input = OwnFFmpeg<avformat_close_input>(raw);
     // These headers already describe the input. Probing again
     // decodes and buffers packets that the caller is about to read.
