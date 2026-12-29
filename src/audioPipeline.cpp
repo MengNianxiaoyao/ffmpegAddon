@@ -43,7 +43,7 @@ class MemoryIO
 public:
     explicit MemoryIO(MediaBuffer &bytes, bool write = false) : bytes_(bytes)
     {
-        constexpr int size = 32768;
+        const int size = static_cast<int>(std::min<size_t>(32768, write ? bytes.limit() + 1 : bytes.size()));
         auto *buffer = static_cast<uint8_t *>(av_malloc(size));
         if (!buffer)
             throw std::bad_alloc();
@@ -98,7 +98,11 @@ private:
         auto &bytes = io.bytes_;
         try
         {
-            if (end > bytes.size())
+            // NT SILK is append-only. With packet flushing disabled, a partial
+            // first block contains the entire stream, including the header.
+            if (io.io_->min_packet_size && !bytes.size() && size < io.io_->buffer_size)
+                bytes.resizeFixed(end);
+            else if (end > bytes.size())
                 bytes.resize(end);
         }
         catch (const std::bad_alloc &)
@@ -439,7 +443,7 @@ MediaBuffer &TranscodeBuffer(const std::string &path, MediaBuffer &bytes, const 
                 return bytes;
             if (avio_seek(input->pb, 0, SEEK_SET) < 0)
                 throw std::runtime_error("Failed to rewind SILK input");
-            result.resize(size);
+            result.resizeFixed(size);
             for (size_t offset = 0; offset < result.size();)
             {
                 const int count = static_cast<int>(std::min<size_t>(result.size() - offset, INT_MAX));
@@ -452,6 +456,8 @@ MediaBuffer &TranscodeBuffer(const std::string &path, MediaBuffer &bytes, const 
         }
     }
     MemoryIO output(result, true);
+    if (selected.codec == AV_CODEC_ID_NTSILK_S16LE)
+        output.get()->min_packet_size = output.get()->buffer_size;
     if (selected.codec == AV_CODEC_ID_PCM_S16LE)
     {
         // Send whole PCM packets straight to the output. Bound the initial

@@ -16,7 +16,7 @@
 
 字节输入接受非空 Buffer 或 Uint8Array，调用时只复制当前视图，之后可以复用或转移输入。`prepareSilk` 和 `decodeAudioBuffer` 的输出上限默认为 256 MiB，`maxOutputBytes` 须为正安全整数。超限时拒绝 Promise，已有 SILK 直通也受此限制。
 
-Windows x64 需要 Node-API 10 和可变长 ArrayBuffer，测试版本见 [.node-version](.node-version)。音频、波形和封面直接写入 Node 持有的存储，完成后按实际长度返回同一块内存的 Buffer 视图。可变长输出按上限预留虚拟地址空间，按需扩容，单个输出最多 4 GiB。普通外部 Buffer 的释放回调在 Windows 退出时可能触发 libuv 断言，因此这里使用 Node 管理的存储。Linux 和 macOS 使用外部 Buffer，运行时禁止外部存储时由 Node 复制。
+Windows x64 需要 Node-API 10 和可变长 ArrayBuffer，测试版本见 [.node-version](.node-version)。音频、波形和封面直接写入 Node 持有的存储，完成后按实际长度返回同一块内存的 Buffer 视图。音频转码和封面任务排队时不分配输出存储；已有 SILK 直通及小于 32 KiB 的 SILK 编码结果按实际大小使用定长存储，其余输出开始处理后才按上限预留虚拟地址空间，按需扩容，单个输出最多 4 GiB。不再使用的输入快照和失败输出随任务释放，不必等待下一次 GC。普通外部 Buffer 的释放回调在 Windows 退出时可能触发 libuv 断言，因此这里使用 Node 管理的存储。Linux 和 macOS 使用外部 Buffer，运行时禁止外部存储时由 Node 复制。
 
 文件接口请使用不同的输入、输出路径。采样率单位为 Hz。省略时自动选择编码器支持的最接近输入的采样率；显式指定不支持的采样率会导致转码失败。
 

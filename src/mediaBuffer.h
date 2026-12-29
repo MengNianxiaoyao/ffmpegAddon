@@ -19,6 +19,15 @@ public:
     uint8_t *data() const { return data_; }
     void clear() { size_ = 0; }
     void reserve(size_t capacity);
+    void resizeFixed(size_t size)
+    {
+        // The caller has checked the final size against the output limit.
+        limit_ = size;
+#ifdef _WIN32
+        fixed_ = true;
+#endif
+        resize(size);
+    }
     void resize(size_t size)
     {
         if (size > capacity_)
@@ -50,9 +59,11 @@ private:
     std::vector<uint8_t> storage_;
 #ifdef _WIN32
     static void Grow(napi_env env, napi_value, void *context, void *request);
+    void Allocate(Napi::Env env, size_t capacity);
     void ResizeStore(size_t size);
     Napi::ObjectReference store_;
     Napi::FunctionReference resize_;
     napi_threadsafe_function grow_ = nullptr;
+    bool fixed_ = false;
 #endif
 };

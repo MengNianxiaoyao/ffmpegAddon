@@ -131,6 +131,24 @@ test('SnowLuma: SILK headers and multi-frame packets work without a file extensi
     }
 });
 
+test('buffered SILK output preserves bytes and limits across the AVIO block boundary', async (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ffmpeg-blocks-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const input = path.join(dir, 'input.wav');
+    const output = path.join(dir, 'output.silk');
+    for (const samples of [480, 24000, 240000]) {
+        const wav = wave(24000, samples);
+        writeFileSync(input, wav);
+        await addon.convertToNTSilkTct(input, output);
+        const expected = readFileSync(output);
+        assert.equal(expected.length > 32768, samples === 240000);
+        for (const limit of [undefined, expected.length, expected.length + 1]) {
+            assert.deepEqual(await addon.decodeAudioBuffer(wav, 'ntsilk', limit), expected);
+        }
+        await assert.rejects(addon.decodeAudioBuffer(wav, 'ntsilk', expected.length - 1), /converted audio too large/);
+    }
+});
+
 test('SnowLuma: file and Buffer conversions agree for all eight get_record formats', async (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'ffmpeg-silk-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -224,8 +242,69 @@ test('terminating a Worker with pending buffer writes and errors releases native
 });
 
 if (process.platform === 'win32') {
-    test('Windows grows the returned PCM store in place and recovers from resize errors', async (t) => {
-        const wav = wave(24000, 480000);
+    test('terminating a Worker during its first output allocation releases native work', { timeout: 15000 }, async () => {
+        for (const allocated of [false, true]) {
+            const worker = new Worker(`
+                const { parentPort, workerData } = require('node:worker_threads');
+                const addon = require(workerData.addonPath);
+                const wav = require(workerData.wave)(24000, 480000);
+                const Original = ArrayBuffer;
+                const flag = new Int32Array(new SharedArrayBuffer(4));
+                globalThis.ArrayBuffer = class extends Original {
+                    constructor(...args) {
+                        if (workerData.allocated) super(...args);
+                        parentPort.postMessage('allocating');
+                        Atomics.wait(flag, 0, 0);
+                        if (!workerData.allocated) super(...args);
+                    }
+                };
+                for (let i = 0; i < 8; i++) addon.decodeAudioBuffer(wav, 'wav');
+            `, { eval: true, workerData: { addonPath, allocated, wave: require.resolve('./wave') } });
+            const [message] = await once(worker, 'message');
+            assert.equal(message, 'allocating');
+            assert.equal(await worker.terminate(), 1);
+        }
+        const wav = wave(24000, 480);
+        assert.deepEqual(await addon.decodeAudioBuffer(wav, 'pcm'), wav.subarray(44));
+    });
+
+    test('Windows queues audio without allocating output and uses fixed stores for short SILK', async (t) => {
+        const dir = mkdtempSync(path.join(tmpdir(), 'ffmpeg-stores-'));
+        t.after(() => rmSync(dir, { recursive: true, force: true }));
+        const wav = wave(24000, 24000);
+        const file = path.join(dir, 'voice');
+        const silk = await addon.decodeAudioBuffer(wav, 'ntsilk');
+        writeFileSync(file, silk);
+
+        const allocations = [];
+        const Original = ArrayBuffer;
+        globalThis.ArrayBuffer = class extends Original {
+            constructor(size, options) {
+                super(size, options);
+                allocations.push(size);
+            }
+        };
+        try {
+            const jobs = [file, silk, wav].map(input => addon.prepareSilk(input));
+            const results = await Promise.all(jobs);
+            for (const { bytes } of results) {
+                assert.deepEqual(bytes, silk);
+                assert.equal(bytes.buffer.maxByteLength, bytes.length);
+            }
+            assert.deepEqual(allocations, []);
+            const pending = addon.decodeAudioBuffer(silk, 'wav');
+            assert.deepEqual(allocations, []);
+            assert.equal((await pending).length, 48078);
+        } finally {
+            globalThis.ArrayBuffer = Original;
+        }
+    });
+
+    test('Windows grows the returned store in place and recovers from resize errors', async (t) => {
+        const silk = await addon.decodeAudioBuffer(wave(24000, 24000), 'ntsilk');
+        // SILK has no duration metadata, so decoding it must grow the store.
+        const input = Buffer.concat([silk, ...Array(19).fill(silk.subarray(10))]);
+        const expected = await addon.decodeAudioBuffer(input, 'wav');
         const resize = ArrayBuffer.prototype.resize;
         let store;
         let fail = true;
@@ -234,13 +313,23 @@ if (process.platform === 'win32') {
             store = this;
             return resize.call(this, size);
         });
-        await assert.rejects(addon.decodeAudioBuffer(wav, 'pcm'));
+        await assert.rejects(addon.decodeAudioBuffer(input, 'wav'));
         await assert.rejects(addon.decodeAudioBuffer(wave(24000, 480), 'pcm'), /resize failed/);
         fail = false;
-        const pcm = await addon.decodeAudioBuffer(wav, 'pcm', Number.MAX_SAFE_INTEGER);
-        assert.equal(pcm.buffer, store);
-        assert.deepEqual(pcm, wav.subarray(44));
-        await assert.rejects(addon.decodeAudioBuffer(wav, 'pcm', pcm.length - 1), /converted audio too large/);
+        const wav = await addon.decodeAudioBuffer(input, 'wav', Number.MAX_SAFE_INTEGER);
+        assert.equal(wav.buffer, store);
+        assert.deepEqual(wav, expected);
+        await assert.rejects(addon.decodeAudioBuffer(input, 'wav', wav.length - 1), /converted audio too large/);
+    });
+
+    test('Windows rejects failed lazy output allocations and can process the next request', async (t) => {
+        const wav = wave(24000, 480);
+        t.mock.method(globalThis, 'ArrayBuffer', function () {
+            throw new Error('allocation failed');
+        });
+        await assert.rejects(addon.decodeAudioBuffer(wav, 'wav'));
+        t.mock.restoreAll();
+        assert.deepEqual(await addon.decodeAudioBuffer(wav, 'pcm'), wav.subarray(44));
     });
 
     test('Windows results use Node-owned buffers that can be transferred before shutdown', async () => {
