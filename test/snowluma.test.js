@@ -1,8 +1,10 @@
 const assert = require('node:assert/strict');
+const { once } = require('node:events');
 const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { Worker } = require('node:worker_threads');
 const wave = require('./wave');
 
 const addonPath = process.env.FFMPEG_ADDON_PATH ? path.resolve(process.env.FFMPEG_ADDON_PATH) : require.resolve('..');
@@ -51,6 +53,36 @@ test('SnowLuma: SILK duration counts complete packets and rejects truncated reco
     }
 });
 
+test('SnowLuma: prepareSilk preserves the source duration and passes SILK through unchanged', async (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ffmpeg-upload-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const input = path.join(dir, 'record');
+    const voice = path.join(dir, 'encoded');
+    const wav = wave(24000, 35760); // 1.49 s of samples, padded to 1.50 s by SILK.
+    writeFileSync(input, wav);
+    await addon.convertToNTSilkTct(input, voice);
+    const bytes = readFileSync(voice);
+    assert.equal(await addon.getDuration(voice), 1.5);
+    const expected = { bytes, duration: 1.49 };
+    assert.deepEqual(await addon.prepareSilk(input), expected);
+    const view = new Uint8Array(wav.length + 8).subarray(4, -4);
+    view.set(wav);
+    const pending = addon.prepareSilk(view, bytes.length);
+    structuredClone(view, { transfer: [view.buffer] });
+    assert.deepEqual(await pending, expected);
+    await assert.rejects(addon.prepareSilk(wav, bytes.length - 1), /converted audio too large/);
+
+    for (const prefix of ['', '\x02', '\x03']) {
+        const silk = Buffer.concat([Buffer.from(prefix), bytes.subarray(1), Buffer.from([255, 255])]);
+        writeFileSync(input, silk);
+        for (const source of [input, silk]) {
+            assert.deepEqual(await addon.prepareSilk(source, silk.length), { bytes: silk, duration: 1.5 });
+            await assert.rejects(addon.prepareSilk(source, silk.length - 1), /converted audio too large/);
+        }
+        await assert.rejects(addon.prepareSilk(silk.subarray(0, -3)), /Invalid data/);
+    }
+});
+
 test('SnowLuma: SILK headers and multi-frame packets work without a file extension', async (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'ffmpeg-packets-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -85,8 +117,12 @@ test('SnowLuma: SILK headers and multi-frame packets work without a file extensi
     const long = Buffer.concat([Buffer.from('#!SILK_V3'), ...Array(500).fill(packets)]);
     writeFileSync(voice, long);
     assert.equal(await addon.getDuration(voice), 70);
+    assert.deepEqual(await addon.prepareSilk(voice), { bytes: long, duration: 70 });
     await addon.decodeAudioToPCM(voice, pcm);
     assert.equal(readFileSync(pcm).length, 70 * 24000 * 2);
+    const wav = await addon.decodeAudioBuffer(long, 'wav');
+    assert.equal(wav.readUInt32LE(4), wav.length - 8);
+    assert.deepEqual(wav.subarray(wav.indexOf('data') + 8), readFileSync(pcm));
     assert.deepEqual(await addon.getSilkWaveform(long), waveform(readFileSync(pcm)));
     const oversized = Buffer.concat([Buffer.from([1, 4]), Buffer.alloc(1025)]);
     for (const tail of [Buffer.from([0, 0]), Buffer.from([3, 0, 1, 2, 3]), oversized, packets.subarray(0, -1)]) {
@@ -169,12 +205,54 @@ test('Buffer workers snapshot just the supplied view before queuing concurrent r
     }));
 });
 
+test('terminating a Worker with pending buffer writes and errors releases native work', { timeout: 15000 }, async () => {
+    for (const format of ['wav', 'invalid']) {
+        const worker = new Worker(`
+            const { parentPort, workerData } = require('node:worker_threads');
+            const addon = require(workerData.addonPath);
+            const wav = require(workerData.wave)(24000, 480000);
+            for (let i = 0; i < 8; i++) addon.decodeAudioBuffer(wav, workerData.format);
+            parentPort.postMessage('queued');
+            // Hold JS callbacks until termination, including any output growth requests.
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+        `, { eval: true, workerData: { addonPath, format, wave: require.resolve('./wave') } });
+        await once(worker, 'message');
+        assert.equal(await worker.terminate(), 1);
+    }
+    const wav = wave(24000, 480);
+    assert.deepEqual(await addon.decodeAudioBuffer(wav, 'pcm'), wav.subarray(44));
+});
+
 if (process.platform === 'win32') {
+    test('Windows grows the returned PCM store in place and recovers from resize errors', async (t) => {
+        const wav = wave(24000, 480000);
+        const resize = ArrayBuffer.prototype.resize;
+        let store;
+        let fail = true;
+        t.mock.method(ArrayBuffer.prototype, 'resize', function (size) {
+            if (fail) throw new Error('resize failed');
+            store = this;
+            return resize.call(this, size);
+        });
+        await assert.rejects(addon.decodeAudioBuffer(wav, 'pcm'));
+        await assert.rejects(addon.decodeAudioBuffer(wave(24000, 480), 'pcm'), /resize failed/);
+        fail = false;
+        const pcm = await addon.decodeAudioBuffer(wav, 'pcm', Number.MAX_SAFE_INTEGER);
+        assert.equal(pcm.buffer, store);
+        assert.deepEqual(pcm, wav.subarray(44));
+        await assert.rejects(addon.decodeAudioBuffer(wav, 'pcm', pcm.length - 1), /converted audio too large/);
+    });
+
     test('Windows results use Node-owned buffers that can be transferred before shutdown', async () => {
-        const { image } = await addon.getVideoInfo(path.join(__dirname, 'fixtures/red-blue-360x480.mp4'));
+        const video = path.join(__dirname, 'fixtures/red-blue-360x480.mp4');
+        const { image } = await addon.getVideoInfo(video);
+        const png = await addon.getVideoInfo(video, 'png');
         const silk = await addon.decodeAudioBuffer(wave(24000, 480), 'ntsilk');
         const peaks = await addon.getSilkWaveform(silk);
-        for (const bytes of [image, silk, peaks]) {
+        const upload = await addon.prepareSilk(silk);
+        const wav = await addon.decodeAudioBuffer(wave(24000, 480000), 'wav');
+        for (const bytes of [image, png.image, silk, peaks, upload.bytes, wav]) {
+            assert.equal(bytes.buffer.byteLength, bytes.length);
             const expected = Uint8Array.from(bytes);
             assert.deepEqual(structuredClone(bytes, { transfer: [bytes.buffer] }), expected);
             assert.equal(bytes.byteLength, 0);
@@ -190,7 +268,10 @@ test('Buffer methods reject invalid input, formats and byte limits', async () =>
     }
     for (const limit of [0, -1, NaN, Infinity, 1.5, 2 ** 53, '100']) {
         assert.throws(() => addon.decodeAudioBuffer(wav, 'wav', limit), /maxOutputBytes/);
+        assert.throws(() => addon.prepareSilk(wav, limit), /maxOutputBytes/);
     }
+    assert.throws(() => addon.prepareSilk(Buffer.alloc(0)), /Uint8Array/);
+    await assert.rejects(addon.prepareSilk(Buffer.from('invalid')), /Failed to open input/);
     assert.throws(() => addon.decodeAudioBuffer(wav), /targetFormat/);
     await assert.rejects(addon.decodeAudioBuffer(wav, 'invalid'), /Unsupported output format/);
     await assert.rejects(addon.decodeAudioBuffer(Buffer.from('invalid'), 'wav'), /Failed to open input/);

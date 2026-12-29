@@ -56,27 +56,44 @@ Value QueueAudio(const CallbackInfo &info, AudioCall call, const std::string &fo
                                            info[1].As<String>().Utf8Value(), format, rate);
 }
 
+enum class BufferCall { Transcode, PrepareSilk, Waveform };
+
 class BufferWorker final : public MediaWorker
 {
 public:
-    BufferWorker(Napi::Env env, Uint8Array input, std::string format = {}, size_t maxBytes = 0)
-        : MediaWorker(env), format_(std::move(format)), maxBytes_(maxBytes)
+    BufferWorker(Napi::Env env, BufferCall call, Value input, std::string format = {}, size_t maxBytes = SilkWaveformBins)
+        : MediaWorker(env), call_(call), input_(input, call == BufferCall::PrepareSilk),
+          output_(env, maxBytes, call == BufferCall::Waveform ? SilkWaveformBins : 0), format_(std::move(format))
     {
-        // Snapshot the view before queuing: JS can mutate or transfer it immediately.
-        bytes_.assign(input.Data(), input.Data() + input.ByteLength());
+        if (input.IsString())
+            path_ = input.As<String>().Utf8Value();
     }
 
 private:
     void Execute() override
     {
-        bytes_ = maxBytes_ ? TranscodeBuffer(bytes_, format_, maxBytes_) : SilkWaveform(bytes_);
+        if (call_ == BufferCall::Waveform)
+            SilkWaveform(input_, output_.data());
+        else
+            result_ = &TranscodeBuffer(path_, input_, format_, output_, call_ == BufferCall::PrepareSilk ? &duration_ : nullptr);
     }
 
-    Value Result() override { return TakeBuffer(bytes_); }
+    Value Result() override
+    {
+        auto bytes = result_->Take(Env());
+        if (call_ != BufferCall::PrepareSilk)
+            return bytes;
+        auto result = Object::New(Env());
+        result.Set("bytes", bytes);
+        result.Set("duration", duration_);
+        return result;
+    }
 
-    std::vector<uint8_t> bytes_;
-    std::string format_;
-    size_t maxBytes_;
+    BufferCall call_;
+    MediaBuffer input_, output_;
+    MediaBuffer *result_ = &output_;
+    std::string path_, format_;
+    double duration_ = 0;
 };
 
 Uint8Array AudioBytes(const CallbackInfo &info)
@@ -86,6 +103,18 @@ Uint8Array AudioBytes(const CallbackInfo &info)
         throw TypeError::New(info.Env(), "Expected a non-empty Buffer or Uint8Array");
     return info[0].As<Uint8Array>();
 }
+
+size_t OutputLimit(Value value)
+{
+    if (value.IsUndefined())
+        return 256 * 1024 * 1024;
+    if (!value.IsNumber())
+        throw TypeError::New(value.Env(), "Expected maxOutputBytes (number)");
+    const double limit = value.As<Number>().DoubleValue();
+    if (limit < 1 || limit > 9007199254740991.0 || limit != std::floor(limit))
+        throw RangeError::New(value.Env(), "maxOutputBytes must be a positive safe integer");
+    return static_cast<size_t>(limit);
+}
 }
 
 Value DecodeAudioBuffer(const CallbackInfo &info)
@@ -93,21 +122,20 @@ Value DecodeAudioBuffer(const CallbackInfo &info)
     auto bytes = AudioBytes(info);
     if (!info[1].IsString())
         throw TypeError::New(info.Env(), "Expected targetFormat (string)");
-    double limit = 256 * 1024 * 1024;
-    if (!info[2].IsUndefined())
-    {
-        if (!info[2].IsNumber())
-            throw TypeError::New(info.Env(), "Expected maxOutputBytes (number)");
-        limit = info[2].As<Number>().DoubleValue();
-        if (limit < 1 || limit > 9007199254740991.0 || limit != std::floor(limit))
-            throw RangeError::New(info.Env(), "maxOutputBytes must be a positive safe integer");
-    }
-    return MediaWorker::Start<BufferWorker>(info.Env(), bytes, info[1].As<String>().Utf8Value(), static_cast<size_t>(limit));
+    return MediaWorker::Start<BufferWorker>(info.Env(), BufferCall::Transcode, bytes,
+                                            info[1].As<String>().Utf8Value(), OutputLimit(info[2]));
+}
+
+Value PrepareSilk(const CallbackInfo &info)
+{
+    if (!info[0].IsString())
+        AudioBytes(info);
+    return MediaWorker::Start<BufferWorker>(info.Env(), BufferCall::PrepareSilk, info[0], "ntsilk", OutputLimit(info[1]));
 }
 
 Value GetSilkWaveform(const CallbackInfo &info)
 {
-    return MediaWorker::Start<BufferWorker>(info.Env(), AudioBytes(info));
+    return MediaWorker::Start<BufferWorker>(info.Env(), BufferCall::Waveform, AudioBytes(info));
 }
 
 Value DecodeAudioToFmt(const CallbackInfo &info)

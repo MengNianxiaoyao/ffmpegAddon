@@ -1,4 +1,5 @@
 #include "videoInfo.h"
+#include "mediaBuffer.h"
 #include "mediaInput.h"
 #include "mediaWorker.h"
 #include <algorithm>
@@ -36,7 +37,7 @@ void LoadBlock(const AVFrame *frame, int plane, int x, int y, float *block)
 bool LoadYuv420(void *context, const void *data, int x, int y, float *luma, float *u, float *v)
 {
     // Stop an oversized attempt before encoding the remaining blocks.
-    if (static_cast<const std::vector<uint8_t> *>(context)->size() > MaxJpegBytes)
+    if (static_cast<const MediaBuffer *>(context)->size() > MaxJpegBytes)
         return false;
     const auto *frame = static_cast<const AVFrame *>(data);
     LoadBlock<16>(frame, 0, x, y, luma);
@@ -143,20 +144,29 @@ auto ScaleCover(const AVFrame *frame, AVPixelFormat format, int maxEdge)
 
 void AppendImage(void *context, void *data, int size)
 {
-    auto &image = *static_cast<std::vector<uint8_t> *>(context);
-    const auto *bytes = static_cast<const uint8_t *>(data);
-    // stb emits JPEG entropy data one byte at a time.
-    if (size == 1)
-        image.push_back(*bytes);
-    else
-        image.insert(image.end(), bytes, bytes + size);
+    static_cast<MediaBuffer *>(context)->append(static_cast<const uint8_t *>(data), size);
+}
+
+uint8_t *AllocatePng(void *context, int size)
+{
+    auto &image = *static_cast<MediaBuffer *>(context);
+    try
+    {
+        image.resize(size);
+        return image.data();
+    }
+    catch (const std::bad_alloc &)
+    {
+        return nullptr; // Let stb release the compressed data before reporting failure.
+    }
 }
 
 class GetVideoInfoWorker final : public MediaWorker
 {
 public:
     GetVideoInfoWorker(Napi::Env env, std::string path, std::string format)
-        : MediaWorker(env), path_(std::move(path)), format_(std::move(format)) {}
+        : MediaWorker(env), path_(std::move(path)), format_(std::move(format)),
+          image_(env, format_ == "png" ? MaxEdge * MaxEdge * 4 : MaxJpegBytes + 4096) {}
 
 private:
     void Execute() override
@@ -180,7 +190,8 @@ private:
         {
             auto rgb = ScaleCover(frame.get(), AV_PIX_FMT_RGB24, MaxEdge);
             frame.reset();
-            if (!stbi_write_png_to_func(AppendImage, &image_, rgb->width, rgb->height, 3, rgb->data[0], rgb->linesize[0]))
+            int size;
+            if (!stbiw__write_png(rgb->data[0], rgb->linesize[0], rgb->width, rgb->height, 3, &size, AllocatePng, &image_))
                 throw std::runtime_error("Failed to encode PNG cover");
             return;
         }
@@ -198,8 +209,6 @@ private:
                     continue;
                 if (!ok)
                     throw std::runtime_error("Failed to encode JPEG cover");
-                if (image_.capacity() > MaxJpegBytes)
-                    image_.shrink_to_fit();
                 return;
             }
             frame = ScaleCover(frame.get(), AV_PIX_FMT_YUV420P, std::max(frame->width, frame->height) * 3 / 4);
@@ -214,12 +223,12 @@ private:
         result.Set("duration", duration_);
         result.Set("format", format_);
         result.Set("videoCodec", videoCodec_);
-        result.Set("image", TakeBuffer(image_));
+        result.Set("image", image_.Take(Env()));
         return result;
     }
 
     std::string path_, format_, videoCodec_;
-    std::vector<uint8_t> image_;
+    MediaBuffer image_;
     int width_, height_;
     double duration_ = 0;
 };

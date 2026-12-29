@@ -43,8 +43,17 @@ async function run() {
         for (const [name, operation] of Object.entries({ encode, duration, decode, cover })) {
             milliseconds[name] = await measure(operation);
         }
-        // Repeat the encoded second without repeating the NT SILK header.
         const encoded = fs.readFileSync(voice);
+        if (addon.prepareSilk) {
+            const wav = fs.readFileSync(input);
+            const preparePath = () => addon.prepareSilk(input);
+            const prepareBytes = () => addon.prepareSilk(wav);
+            const passSilk = () => addon.prepareSilk(encoded);
+            for (const [name, operation] of Object.entries({ preparePath, prepareBytes, passSilk })) {
+                assert.deepEqual(await operation(), { bytes: encoded, duration: 1 });
+                milliseconds[name] = await measure(operation);
+            }
+        }
         if (addon.decodeAudioBuffer && addon.getSilkWaveform) {
             const decodeBuffer = () => addon.decodeAudioBuffer(encoded, 'wav');
             const waveform = () => addon.getSilkWaveform(encoded);
@@ -53,6 +62,7 @@ async function run() {
             milliseconds.decodeBuffer = await measure(decodeBuffer);
             milliseconds.waveform = await measure(waveform);
         }
+        // Repeat the encoded second without repeating the NT SILK header.
         fs.writeFileSync(voice, Buffer.concat([encoded, ...Array(29).fill(encoded.subarray(10))]));
         assert.equal(await duration(), 30);
         milliseconds.duration30s = await measure(duration);

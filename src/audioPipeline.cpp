@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 
 namespace
 {
@@ -40,15 +41,13 @@ const AudioFormat &FindFormat(const std::string &format)
 class MemoryIO
 {
 public:
-    explicit MemoryIO(std::vector<uint8_t> &bytes, size_t writeLimit = 0)
-        : bytes_(bytes), limit_(writeLimit)
+    explicit MemoryIO(MediaBuffer &bytes, bool write = false) : bytes_(bytes)
     {
         constexpr int size = 32768;
         auto *buffer = static_cast<uint8_t *>(av_malloc(size));
         if (!buffer)
             throw std::bad_alloc();
-        io_ = avio_alloc_context(buffer, size, writeLimit != 0, this, writeLimit ? nullptr : Read,
-                                 writeLimit ? Write : nullptr, Seek);
+        io_ = avio_alloc_context(buffer, size, write, this, write ? nullptr : Read, write ? Write : nullptr, Seek);
         if (!io_)
         {
             av_free(buffer);
@@ -94,13 +93,11 @@ private:
     {
         auto &io = *static_cast<MemoryIO *>(opaque);
         const size_t end = io.pos_ + size;
-        if (end > io.limit_)
+        if (end > io.bytes_.limit())
             return AVERROR(EFBIG);
         auto &bytes = io.bytes_;
         try
         {
-            if (end > bytes.capacity())
-                bytes.reserve(std::min(io.limit_, std::max(end, bytes.capacity() * 2)));
             if (end > bytes.size())
                 bytes.resize(end);
         }
@@ -114,8 +111,8 @@ private:
     }
 
     AVIOContext *io_;
-    std::vector<uint8_t> &bytes_;
-    size_t limit_, pos_ = 0;
+    MediaBuffer &bytes_;
+    size_t pos_ = 0;
 };
 
 int SelectSampleRate(const AVCodec *codec, int requestedRate, int inputRate)
@@ -417,13 +414,61 @@ void ConvertAudioFile(const std::string &inputPath, const std::string &outputPat
     Convert(input.get(), outputPath, {muxer.c_str()}, 0);
 }
 
-std::vector<uint8_t> TranscodeBuffer(std::vector<uint8_t> &bytes, const std::string &format, size_t maxBytes)
+MediaBuffer &TranscodeBuffer(const std::string &path, MediaBuffer &bytes, const std::string &format,
+                             MediaBuffer &result, double *sourceDuration)
 {
     const auto &selected = FindFormat(format);
-    MemoryIO source(bytes);
-    auto input = OpenMedia("", AVMEDIA_TYPE_AUDIO, source.get());
-    std::vector<uint8_t> result;
-    MemoryIO output(result, maxBytes);
+    std::optional<MemoryIO> source;
+    if (bytes.size())
+        source.emplace(bytes);
+    auto input = OpenMedia(path, AVMEDIA_TYPE_AUDIO, source ? source->get() : nullptr, sourceDuration != nullptr);
+    const size_t maxBytes = result.limit();
+    if (sourceDuration)
+    {
+        // Use the original duration, before the encoder pads its last frame.
+        *sourceDuration = MediaDuration(input.get());
+        if (input->nb_streams == 1 && input->streams[0]->codecpar->codec_id == AV_CODEC_ID_NTSILK_S16LE)
+        {
+            // Preserve the exact header and end marker, including QQ AI's 0x03 prefix.
+            const int64_t size = avio_size(input->pb);
+            if (size < 0)
+                throw std::runtime_error("Failed to determine SILK size");
+            if (static_cast<size_t>(size) > maxBytes)
+                throw std::runtime_error("converted audio too large: limit " + std::to_string(maxBytes));
+            if (source)
+                return bytes;
+            if (avio_seek(input->pb, 0, SEEK_SET) < 0)
+                throw std::runtime_error("Failed to rewind SILK input");
+            result.resize(size);
+            for (size_t offset = 0; offset < result.size();)
+            {
+                const int count = static_cast<int>(std::min<size_t>(result.size() - offset, INT_MAX));
+                const int read = avio_read(input->pb, result.data() + offset, count);
+                if (read != count)
+                    throw std::runtime_error("Failed to read SILK input");
+                offset += read;
+            }
+            return result;
+        }
+    }
+    MemoryIO output(result, true);
+    if (selected.codec == AV_CODEC_ID_PCM_S16LE)
+    {
+        // Send whole PCM packets straight to the output. Bound the initial
+        // allocation based on untrusted duration metadata; writes still check the limit.
+        output.get()->direct = 1;
+        if (input->nb_streams == 1)
+        {
+            const AVStream *stream = input->streams[0];
+            const int rate = stream->codecpar->sample_rate;
+            if (stream->duration > 0 && rate > 0)
+            {
+                const int64_t samples = av_rescale_q(stream->duration, stream->time_base, {1, rate});
+                if (samples > 0 && samples <= 4 * 1024 * 1024)
+                    result.reserve(std::min<size_t>(maxBytes, 2 * samples + (format == "wav" ? 256 : 0)));
+            }
+        }
+    }
     try
     {
         Convert(input.get(), "output." + format, selected, 0, output.get());
@@ -437,7 +482,7 @@ std::vector<uint8_t> TranscodeBuffer(std::vector<uint8_t> &bytes, const std::str
     return result;
 }
 
-std::vector<uint8_t> SilkWaveform(std::vector<uint8_t> &bytes)
+void SilkWaveform(MediaBuffer &bytes, uint8_t *result)
 {
     MemoryIO source(bytes);
     auto input = OpenMedia("", AVMEDIA_TYPE_AUDIO, source.get());
@@ -449,7 +494,7 @@ std::vector<uint8_t> SilkWaveform(std::vector<uint8_t> &bytes)
 
     // Each 20 ms SILK frame has 480 mono samples at 24 kHz. Every final
     // window boundary is therefore a multiple of 16, even for multi-frame packets.
-    constexpr int bins = 30, group = 480 / bins;
+    constexpr int bins = SilkWaveformBins, group = 480 / bins;
     std::vector<uint8_t> peaks;
     auto collect = [&](AVFrame *decoded) {
         const auto *samples = reinterpret_cast<const int16_t *>(decoded->data[0]);
@@ -471,12 +516,10 @@ std::vector<uint8_t> SilkWaveform(std::vector<uint8_t> &bytes)
         CheckFFmpeg(read, "Failed to read SILK packet");
     DecodeFrames(decoder.get(), frame.get(), nullptr, collect);
 
-    std::vector<uint8_t> result(bins, 0);
     const auto width = peaks.size() / bins;
     if (width)
         for (size_t i = 0; i < bins; ++i)
             result[i] = *std::max_element(peaks.begin() + i * width, peaks.begin() + (i + 1) * width);
-    if (std::all_of(result.begin(), result.end(), [](uint8_t peak) { return peak == 0; }))
-        std::fill(result.begin(), result.end(), 25);
-    return result;
+    if (!width || std::all_of(result, result + bins, [](uint8_t peak) { return peak == 0; }))
+        std::fill_n(result, bins, 25);
 }

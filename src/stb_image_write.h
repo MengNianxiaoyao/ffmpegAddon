@@ -1125,7 +1125,9 @@ static void stbiw__encode_png_line(unsigned char *pixels, int stride_bytes, int 
    }
 }
 
-STBIWDEF unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, int stride_bytes, int x, int y, int n, int *out_len)
+// Allow the caller to supply the final PNG storage once the compressed size is known.
+static unsigned char *stbiw__write_png(const unsigned char *pixels, int stride_bytes, int x, int y, int n, int *out_len,
+                                       unsigned char *(*allocate)(void *, int), void *context)
 {
    int force_filter = stbi_write_force_png_filter;
    int ctype[5] = { -1, 0, 4, 2, 6 };
@@ -1178,9 +1180,9 @@ STBIWDEF unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, int s
    if (!zlib) return 0;
 
    // each tag requires 12 bytes of overhead
-   out = (unsigned char *) STBIW_MALLOC(8 + 12+13 + 12+zlen + 12);
-   if (!out) return 0;
    *out_len = 8 + 12+13 + 12+zlen + 12;
+   out = allocate ? allocate(context, *out_len) : (unsigned char *) STBIW_MALLOC(*out_len);
+   if (!out) { STBIW_FREE(zlib); return 0; }
 
    o=out;
    STBIW_MEMMOVE(o,sig,8); o+= 8;
@@ -1209,6 +1211,11 @@ STBIWDEF unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, int s
    STBIW_ASSERT(o == out + *out_len);
 
    return out;
+}
+
+STBIWDEF unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, int stride_bytes, int x, int y, int n, int *out_len)
+{
+   return stbiw__write_png(pixels, stride_bytes, x, y, n, out_len, NULL, NULL);
 }
 
 #ifndef STBI_WRITE_NO_STDIO

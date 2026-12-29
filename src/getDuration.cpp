@@ -1,7 +1,6 @@
 #include "getDuration.h"
 #include "mediaInput.h"
 #include "mediaWorker.h"
-#include <algorithm>
 
 class GetDurationWorker final : public MediaWorker
 {
@@ -11,25 +10,7 @@ public:
 private:
     void Execute() override
     {
-        auto input = OpenMedia(path_);
-        if (input->duration != AV_NOPTS_VALUE)
-        {
-            duration_ = static_cast<double>(input->duration) / AV_TIME_BASE;
-            return;
-        }
-
-        bool hasDuration = false;
-        for (unsigned i = 0; i < input->nb_streams; ++i)
-        {
-            const AVStream *stream = input->streams[i];
-            if (stream->duration != AV_NOPTS_VALUE)
-            {
-                hasDuration = true;
-                duration_ = std::max(duration_, stream->duration * av_q2d(stream->time_base));
-            }
-        }
-        if (!hasDuration)
-            SetError("Input does not contain a known duration");
+        duration_ = MediaDuration(OpenMedia(path_).get());
     }
 
     Value Result() override { return Number::New(Env(), duration_); }

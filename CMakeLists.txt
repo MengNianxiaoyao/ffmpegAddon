@@ -39,6 +39,7 @@ set(ADDON_SOURCES
     src/getDuration.cpp
     src/decodeAudio.cpp
     src/videoInfo.cpp
+    src/mediaBuffer.cpp
     src/audioPipeline.cpp
 )
 
@@ -133,8 +134,13 @@ if(CMAKE_JS_LIB)
     target_link_libraries(${PROJECT_NAME} PRIVATE ${CMAKE_JS_LIB})
 endif()
 
-# 编译定义
-target_compile_definitions(${PROJECT_NAME} PRIVATE NAPI_VERSION=8)
+# A terminating Worker cannot run JS to settle a pending promise.
+target_compile_definitions(${PROJECT_NAME} PRIVATE NODE_API_SWALLOW_UNTHROWABLE_EXCEPTIONS)
+if(WIN32)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE NAPI_VERSION=10)
+else()
+    target_compile_definitions(${PROJECT_NAME} PRIVATE NAPI_VERSION=8)
+endif()
 
 # Windows 平台处理
 if(WIN32)

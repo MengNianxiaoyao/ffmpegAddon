@@ -29,6 +29,8 @@ export function decodeAudioToFmt<F extends AudioFormat>(
 ): Promise<{ result: true; channels: 1; sampleRate: number; format: F }>;
 /** Transcode a snapshot of the input, with a 256 MiB default output limit. */
 export function decodeAudioBuffer(input: Uint8Array, format: AudioFormat, maxOutputBytes?: number): Promise<Buffer>;
+/** Upload-ready audio and source duration in seconds. Existing SILK is preserved byte for byte. */
+export function prepareSilk(input: string | Uint8Array, maxOutputBytes?: number): Promise<{ bytes: Buffer; duration: number }>;
 /** 30 peak amplitudes (0–255) from SILK audio, or 30 values of 25 for silence. */
 export function getSilkWaveform(input: Uint8Array): Promise<Buffer>;
 export function decodeAudioToPCM(

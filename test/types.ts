@@ -14,6 +14,8 @@ async function check() {
     const pcm: number = (await native.decodeAudioToPCM('voice', 'out.pcm', 24000)).sampleRate;
     const wav: 'wav' = (await native.decodeAudioToFmt('voice', 'out.wav', 'wav', 24000)).format;
     const voice: Buffer = await native.decodeAudioBuffer(new Uint8Array(44), 'ntsilk');
+    const prepared: Buffer = (await native.prepareSilk('input.wav')).bytes;
+    const seconds: number = (await native.prepareSilk(prepared, 1024)).duration;
     const audio: Buffer = await native.decodeAudioBuffer(voice, 'wav', 1024);
     const peaks: Buffer = await native.getSilkWaveform(voice);
     // @ts-expect-error A file path is not an audio byte buffer.

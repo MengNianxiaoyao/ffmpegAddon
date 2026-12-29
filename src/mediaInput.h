@@ -35,7 +35,8 @@ auto OwnFFmpeg(T *value)
     return FFmpegPtr<T, Release>(value);
 }
 
-inline auto OpenMedia(const std::string &path, AVMediaType decodeType = AVMEDIA_TYPE_UNKNOWN, AVIOContext *io = nullptr)
+inline auto OpenMedia(const std::string &path, AVMediaType decodeType = AVMEDIA_TYPE_UNKNOWN,
+                      AVIOContext *io = nullptr, bool passSilk = false)
 {
     AVFormatContext *raw = nullptr;
     if (io)
@@ -46,7 +47,7 @@ inline auto OpenMedia(const std::string &path, AVMediaType decodeType = AVMEDIA_
         raw->pb = io; // avformat_open_input marks a supplied context as custom I/O.
     }
     AVDictionary *options = nullptr;
-    if (decodeType == AVMEDIA_TYPE_UNKNOWN)
+    if (decodeType == AVMEDIA_TYPE_UNKNOWN || passSilk)
         CheckFFmpeg(av_dict_set(&options, "ntsilk_duration_only", "1", 0), "Failed to set SILK duration option");
     int result = avformat_open_input(&raw, path.c_str(), nullptr, &options);
     av_dict_free(&options);
@@ -89,6 +90,27 @@ inline auto OpenMedia(const std::string &path, AVMediaType decodeType = AVMEDIA_
     }
     CheckFFmpeg(avformat_find_stream_info(input.get(), nullptr), "Failed to find stream info");
     return input;
+}
+
+inline double MediaDuration(const AVFormatContext *input)
+{
+    if (input->duration != AV_NOPTS_VALUE)
+        return static_cast<double>(input->duration) / AV_TIME_BASE;
+
+    bool known = false;
+    double duration = 0;
+    for (unsigned i = 0; i < input->nb_streams; ++i)
+    {
+        const AVStream *stream = input->streams[i];
+        if (stream->duration != AV_NOPTS_VALUE)
+        {
+            known = true;
+            duration = std::max(duration, stream->duration * av_q2d(stream->time_base));
+        }
+    }
+    if (!known)
+        throw std::runtime_error("Input does not contain a known duration");
+    return duration;
 }
 
 inline auto OpenDecoder(const AVStream *stream, const AVCodec *codec)
